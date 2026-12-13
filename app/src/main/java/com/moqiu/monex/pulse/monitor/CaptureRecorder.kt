@@ -43,8 +43,15 @@ internal data class CaptureState(
     val label: String? = null,
     val seconds: Long = 0,
     val samples: Int = 0,
+    val limitSeconds: Long? = null,
     val message: String? = null,
-) { val active get() = session != null }
+) {
+    val active get() = session != null
+    fun durationAt(now: Long): Long =
+        (now - startedAt).coerceIn(0L, limitSeconds?.times(1000L) ?: Long.MAX_VALUE)
+
+    fun expired(now: Long): Boolean = limitSeconds != null && now - startedAt >= limitSeconds * 1000L
+}
 
 /** One writer for recording actions and raw observations from every entry point. */
 internal object CaptureRecorder {
@@ -62,15 +69,16 @@ internal object CaptureRecorder {
     fun clock() {
         val now = elapsedMs()
         mutable.update { current ->
-            if (!current.active) current else current.copy(seconds = maxOf(current.seconds, (now - current.startedAt) / 1000))
+            if (!current.active) current else current.copy(seconds = maxOf(current.seconds, current.durationAt(now) / 1000))
         }
     }
 
     suspend fun checkpoint() = withContext(worker) {
-        val active = state.value.session ?: return@withContext
+        val current = state.value
+        val active = current.session ?: return@withContext
         val now = elapsedMs()
         if (now - lastClockWrite < 2000 || !::storage.isInitialized) return@withContext
-        runCatching { storage.touch(active, now - start) }.onFailure(::report)
+        runCatching { storage.touch(active, current.durationAt(now)) }.onFailure(::report)
         lastClockWrite = now
     }
 
@@ -87,8 +95,8 @@ internal object CaptureRecorder {
         Unit
     }
 
-    suspend fun start(context: Context, owner: String, preferred: ForegroundApp?, name: String?) = withContext(worker) {
-        if (mutable.value.active) return@withContext
+    suspend fun start(context: Context, owner: String, preferred: ForegroundApp?, name: String?, limitSeconds: Long? = null) = withContext(worker) {
+        if (mutable.value.active || (limitSeconds != null && limitSeconds !in 1L..599999L)) return@withContext
         runCatching {
             initialize(context)
             val id = UUID.randomUUID().toString()
@@ -98,7 +106,7 @@ internal object CaptureRecorder {
             lastClockWrite = time
             lastTemperatureNs = null
             lastVoltageNs = null
-            mutable.value = CaptureState(session = id, owner = owner, startedAt = time,
+            mutable.value = CaptureState(session = id, owner = owner, startedAt = time, limitSeconds = limitSeconds,
                 target = preferred?.packageName, label = name.takeIf { preferred != null })
         }.onFailure(::report)
         Unit
@@ -108,7 +116,7 @@ internal object CaptureRecorder {
         val previous = mutable.value
         val id = previous.session ?: return@withContext
         val time = sample.elapsedNs / 1_000_000L
-        if (sample.sessionId != previous.owner || time < start) return@withContext
+        if (sample.sessionId != previous.owner || time < start || previous.expired(time)) return@withContext
         val target = sample.target?.packageName
         val chosen = previous.target ?: target
         val label = if (previous.target != null) previous.label else sample.targetName.takeIf { target != null }
@@ -135,18 +143,19 @@ internal object CaptureRecorder {
                     samples = current.samples + if (sameTarget) 1 else 0)
             }
         } catch (e: Exception) {
-            runCatching { storage.finish(id, elapsedMs() - start, true) }
+            runCatching { storage.finish(id, previous.durationAt(elapsedMs()), true) }
             report(e)
             mutable.value = mutable.value.copy(session = null)
             runCatching { listed.value = storage.history() }
         }
     }
 
-    suspend fun stop(interrupted: Boolean, expectedOwner: String? = null) = withContext(worker) {
+    suspend fun stop(interrupted: Boolean, expectedOwner: String? = null, expectedSession: String? = null) = withContext(worker) {
         val previous = mutable.value
         val id = previous.session ?: return@withContext
         if (expectedOwner != null && previous.owner != expectedOwner) return@withContext
-        val duration = (elapsedMs() - start).coerceAtLeast(0)
+        if (expectedSession != null && id != expectedSession) return@withContext
+        val duration = previous.durationAt(elapsedMs())
         runCatching {
             val saved = storage.finish(id, duration, interrupted)
             mutable.value = CaptureState(message = if (saved) null else "未获取有效性能数据")

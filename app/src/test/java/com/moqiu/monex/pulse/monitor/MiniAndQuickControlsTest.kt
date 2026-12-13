@@ -38,11 +38,12 @@ class MiniAndQuickControlsTest {
         assertEquals("FPS" to "45.5", OverlayMetric.Fps.formatted(live, d))
         assertTrue(OverlayMetric.RefreshRate.formatted(MonitorState(), d).second.startsWith("—"))
         val idle = quickNotice(MonitorState(), CaptureState())
-        assertTrue(idle.text.contains("FPS —"))
+        assertEquals("MoPulse", idle.title)
+        assertTrue(idle.text.contains("快捷控制"))
         val capture = quickNotice(live.copy(id = "session"), CaptureState(session = "record", seconds = 65))
         assertTrue(capture.recording)
         assertTrue(capture.text.contains("记录中 · 01:05"))
-        assertTrue(capture.text.contains("FPS 45.5"))
+        assertFalse(capture.text.contains("FPS"))
         assertFalse(quickNotice(live, CaptureState()).recording)
     }
 

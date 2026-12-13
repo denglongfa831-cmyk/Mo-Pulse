@@ -11,6 +11,10 @@ case "$user" in ''|*[!0-9]*) echo 'invalid user' >&2; exit 1 ;; esac
 [ "$(id -u)" = 0 ] || { echo 'not root' >&2; exit 1; }
 
 get_key() { settings --user "$user" get "$1" "$2"; }
+verify_key() {
+    actual=$(get_key "$1" "$2") || exit 1
+    [ "$actual" = "$3" ] || exit 1
+}
 put_key() {
     if [ "$3" = null ]; then settings --user "$user" delete "$1" "$2" >/dev/null
     else settings --user "$user" put "$1" "$2" "$3" >/dev/null; fi
@@ -67,6 +71,11 @@ apply)
     put_key secure peak_refresh_rate "$hz"
     put_key system user_refresh_rate "$hz"
     switch_to "$hz" || exit 1
+    verify_key system min_refresh_rate "$hz"
+    verify_key system peak_refresh_rate "$hz"
+    verify_key secure min_refresh_rate "$hz"
+    verify_key secure peak_refresh_rate "$hz"
+    verify_key system user_refresh_rate "$hz"
     echo applied
     ;;
 restore)
@@ -80,6 +89,11 @@ restore)
         *[!0-9]*) ;;
         *) service call SurfaceFlinger 1035 i32 "$6" >/dev/null ;;
     esac
+    verify_key system min_refresh_rate "$1"
+    verify_key system peak_refresh_rate "$2"
+    verify_key secure min_refresh_rate "$3"
+    verify_key secure peak_refresh_rate "$4"
+    verify_key system user_refresh_rate "$5"
     echo restored
     ;;
 *) echo 'invalid operation' >&2; exit 1 ;;

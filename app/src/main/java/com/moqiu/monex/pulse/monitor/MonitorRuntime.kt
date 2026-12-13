@@ -91,21 +91,27 @@ internal object MonitorRuntime : PerformanceMonitor {
         stream.tryEmit(sample)
     }
 
-    fun requestStart(context: Context, record: Boolean = false, fromGame: Boolean = false): Boolean {
+    fun openQuick(context: Context) {
+        if (!requestStart(context, quick = true)) {
+            android.widget.Toast.makeText(context, state.value.message ?: "请检查监测权限", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun requestStart(context: Context, record: Boolean = false, fromGame: Boolean = false, quick: Boolean = false): Boolean {
         if (PulsePreferences(context).state.value.mode != WorkMode.Root) return false
         val required = ProfessionalAccess.read(context)
         if (!required.systemReady || !required.confirmed) {
             mutable.value = state.value.copy(message = "请完成专业模式配置")
             return false
         }
-        if (state.value.running) {
+        if (state.value.running && !quick) {
             if (record) action(context, if (fromGame) MonitorService.RECORD_GAME else MonitorService.RECORD_START)
             return true
         }
-        if (state.value.initializing && !record) return true
+        if (state.value.initializing && !record && !quick) return true
         return runCatching {
             context.startForegroundService(Intent(context, MonitorService::class.java)
-                .setAction(MonitorService.START).putExtra("record", record).putExtra("fromGame", fromGame))
+                .setAction(MonitorService.START).putExtra("quick", quick).putExtra("record", record).putExtra("fromGame", fromGame))
         }.onFailure {
             MonitorDiagnostics.event("service/request", "${it.javaClass.simpleName} ${it.message.orEmpty()}")
             mutable.value = state.value.copy(message = "系统限制了前台服务启动，请在应用打开时重试")

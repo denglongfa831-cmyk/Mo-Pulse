@@ -25,9 +25,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity android:name=".QuickControlActivity" android:exported="false" android:excludeFromRecents="true"
-            android:taskAffinity="" android:launchMode="singleTask" android:theme="@style/Theme.Pulse.Quick"
-            android:configChanges="density|orientation|screenSize|screenLayout|smallestScreenSize" />
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.reports"
             android:exported="false"

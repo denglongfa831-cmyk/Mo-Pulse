@@ -104,7 +104,7 @@ internal fun <T> motion() = spring<T>(dampingRatio = 0.88f, stiffness = Spring.S
 
 @Composable
 internal fun PulseTheme(
-    dark: Boolean, optical: Boolean = false, pageCapture: LayerBackdrop? = null, transparentHost: Boolean = false,
+    dark: Boolean, optical: Boolean = false, pageCapture: LayerBackdrop? = null, windowContent: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val base = if (dark) Dark else Light
@@ -127,8 +127,8 @@ internal fun PulseTheme(
         appearance = GlassAppearance(liquidGlassEnabled = optical, reduceTransparency = !optical),
     ) {
         CompositionLocalProvider(LocalPulseColors provides colors) {
-            PulseBackdropProvider(pageCapture, transparentHost) {
-                GlasmioIconProvider(resolver = PulseIcons, content = content)
+            GlasmioIconProvider(resolver = PulseIcons) {
+                if (windowContent) content() else PulseBackdropProvider(pageCapture, content = content)
             }
         }
     }
@@ -142,14 +142,13 @@ internal fun PulseColors.wallpaper() = Brush.verticalGradient(
 )
 
 @Composable
-internal fun PulseBackdropProvider(pageCapture: LayerBackdrop?, transparentHost: Boolean = false, content: @Composable () -> Unit) {
+internal fun PulseBackdropProvider(pageCapture: LayerBackdrop?, content: @Composable () -> Unit) {
     val enabled = LocalGlassAppearance.current.usesBackdrop
     val colors = palette
     GlasmioBackdropHost(
         modifier = Modifier.fillMaxSize(),
         sampledContent = {
-            if (transparentHost) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .36f)))
-            else Box(Modifier.fillMaxSize().background(colors.wallpaper()))
+            Box(Modifier.fillMaxSize().background(colors.wallpaper()))
         },
     ) { scene ->
         val overlay = if (pageCapture != null && enabled) rememberSharedGlassBackdrop(scene, pageCapture) else scene

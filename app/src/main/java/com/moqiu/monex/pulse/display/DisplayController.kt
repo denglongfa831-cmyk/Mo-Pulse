@@ -91,6 +91,11 @@ internal class DisplayController(
         .putString("token", journal.token).putString("mode", journal.mode.name)
         .putString("targets", journal.targets.joinToString("|")).commit()
 
+    // The quick overlay does not need to probe DPI or resolution capabilities on each open.
+    fun recoverIfPending() {
+        if (journal() != null && active?.isActive != true) refresh(WorkMode.Root, true, 0)
+    }
+
     fun refresh(mode: WorkMode, verified: Boolean, displayId: Int?) {
         inspectedMode = mode
         currentId = displayId

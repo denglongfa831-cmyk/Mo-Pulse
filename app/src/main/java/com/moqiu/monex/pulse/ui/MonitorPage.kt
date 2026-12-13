@@ -11,7 +11,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.moqiu.monex.pulse.QuickControlActivity
 import com.moqiu.monex.pulse.monitor.*
 import com.moqiu.monex.pulse.permissions.WorkMode
 
@@ -36,7 +35,7 @@ internal fun MonitorPage(
             Shortcut(Glyph.Info, "详细参数", onDetails),
             Shortcut(Glyph.Record, "性能记录", onRecording),
             Shortcut(Glyph.Layers, "悬浮监视窗", onWindows),
-            Shortcut(Glyph.Settings, "快捷控制") { context.startActivity(QuickControlActivity.intent(context)) },
+            Shortcut(Glyph.Settings, "快捷控制") { MonitorRuntime.openQuick(context) },
         ))
     }
 }

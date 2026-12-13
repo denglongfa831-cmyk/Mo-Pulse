@@ -1,5 +1,6 @@
 package com.moqiu.monex.pulse.display
 
+import com.moqiu.monex.pulse.device.DefaultPanel
 import com.moqiu.monex.pulse.domain.PixelSize
 import com.moqiu.monex.pulse.domain.ScreenMode
 import com.moqiu.monex.pulse.permissions.GuardCommand
@@ -31,6 +32,9 @@ class DisplayStageTest {
         val modes = listOf(ScreenMode(a, 60f), ScreenMode(a, 60.000004f), ScreenMode(a, 100f),
             ScreenMode(b, 75f), ScreenMode(b, 180f), ScreenMode(b, Float.NaN))
         assertEquals(listOf(60f, 100f), supportedRates(modes, a))
+        assertEquals(supportedRates(modes, a), eligibleRates(DefaultPanel(a, 60f, modes)))
+        assertEquals(supportedRates(modes, b), eligibleRates(DefaultPanel(b, 75f, modes)))
+        assertEquals(emptyList<Float>(), eligibleRates(DefaultPanel(null, null, modes)))
         assertEquals(listOf(75f, 180f), supportedRates(modes, b))
         assertEquals(listOf(60f, 75f, 100f, 180f), supportedRates(modes))
     }

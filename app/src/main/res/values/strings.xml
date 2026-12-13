@@ -11,9 +11,4 @@
         <item name="android:windowSplashScreenBackground">@color/mopulse_icon_background</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_mopulse_wave</item>
     </style>
-    <style name="Theme.Pulse.Quick" parent="Theme.Pulse">
-        <item name="android:windowIsTranslucent">true</item>
-        <item name="android:windowBackground">@android:color/transparent</item>
-        <item name="android:backgroundDimEnabled">false</item>
-    </style>
 </resources>

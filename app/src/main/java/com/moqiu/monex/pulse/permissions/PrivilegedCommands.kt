@@ -70,6 +70,10 @@ internal object RootCommands : PrivilegedCommands {
         return run(listOf("/system/bin/timeout", "-k", "1", "10", "/system/bin/sh", "-c", body, "monex-upgrade") + args)
     }
 
+    // Only for an explicit notification tap during a verified monitoring session.
+    internal suspend fun collapseShade() =
+        run(listOf("/system/bin/timeout", "2", "/system/bin/cmd", "statusbar", "collapse"))
+
     internal suspend fun refreshRatePolicy(arguments: List<String>): CommandResult {
         val body = RootCommands::class.java.getResourceAsStream("/refresh-rate-policy.sh")
             ?.bufferedReader()?.use { it.readText() } ?: return CommandResult.failure("刷新率策略资源不可用")

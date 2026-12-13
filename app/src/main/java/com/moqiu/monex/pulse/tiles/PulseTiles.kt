@@ -8,7 +8,6 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.Toast
 import com.moqiu.monex.pulse.MainActivity
-import com.moqiu.monex.pulse.QuickControlActivity
 import com.moqiu.monex.pulse.R
 import com.moqiu.monex.pulse.display.DisplaySession
 import com.moqiu.monex.pulse.monitor.CaptureRecorder
@@ -99,7 +98,7 @@ abstract class PulseTileService : TileService() {
         // Cold starts use MonitorService's verified Root admission. Shade/OS startup
         // restrictions are handled by offering the normal foreground controls.
         if (!MonitorRuntime.requestStart(this, record = !showsWindows, fromGame = true)) {
-            guide(MonitorRuntime.state.value.message ?: "请在快捷控制中重试", quick = true)
+            guide(MonitorRuntime.state.value.message ?: "请在监测页重试")
         }
     }
 
@@ -135,9 +134,9 @@ abstract class PulseTileService : TileService() {
 
     private fun explain(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 
-    private fun guide(message: String, quick: Boolean = false) {
+    private fun guide(message: String) {
         explain(message)
-        val intent = if (quick) QuickControlActivity.intent(this) else Intent(this, MainActivity::class.java)
+        val intent = Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         runCatching {
             if (Build.VERSION.SDK_INT >= 34) {

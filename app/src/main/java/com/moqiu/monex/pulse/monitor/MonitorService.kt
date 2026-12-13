@@ -1,7 +1,6 @@
 package com.moqiu.monex.pulse.monitor
 
 import android.app.Notification
-import android.app.ActivityOptions
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -13,8 +12,9 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.provider.Settings
-import com.moqiu.monex.pulse.MainActivity
-import com.moqiu.monex.pulse.QuickControlActivity
+import android.widget.Toast
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.collectLatest
 import com.moqiu.monex.pulse.R
 import com.moqiu.monex.pulse.device.defaultPanelRate
 import com.moqiu.monex.pulse.permissions.RootCommands
@@ -44,6 +44,12 @@ class MonitorService : Service() {
     private lateinit var preferences: OverlayPreferences
     private var batteries: BatteryPowerSampler? = null
     private lateinit var windows: HudWindows
+    private val quick = QuickWindow(this) { limit, session ->
+        if (session == null) beginRecording(fromWindow = true, limitSeconds = limit)
+        else scope.launch { CaptureRecorder.stop(false, expectedSession = session) }
+    }
+    private var quickRequested = false
+    private var shadeRequested = false
     private var recordRequested = false
     private var gameRecordRequested = false
     private var stopping = false
@@ -54,14 +60,29 @@ class MonitorService : Service() {
     private var lastExternal = FramePulse()
     private var lastExternalAt = 0L
     private var shownNotice: QuickNotice? = null
-    private var noticeAt = 0L
 
     override fun onCreate() {
         super.onCreate()
         preferences = OverlayPreferences.get(this)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(MONITOR_CHANNEL, "性能监测", NotificationManager.IMPORTANCE_LOW),
+        )
         windows = HudWindows(this, preferences) {
             if (CaptureRecorder.state.value.active) scope.launch { CaptureRecorder.stop(false) }
             else beginRecording(fromWindow = true)
+        }
+        scope.launch {
+            MonitorRuntime.overlaySuppressed.collect { if (it) quick.close() }
+        }
+        scope.launch {
+            // A new session cancels the previous deadline. Never let a late timer stop its successor.
+            CaptureRecorder.state.map { it.session }.distinctUntilChanged().collectLatest { id ->
+                val capture = CaptureRecorder.state.value
+                val limit = capture.limitSeconds ?: return@collectLatest
+                if (id == null || id != capture.session) return@collectLatest
+                delay((capture.startedAt + limit * 1000L - elapsedMs()).coerceAtLeast(0))
+                CaptureRecorder.stop(false, expectedSession = id)
+            }
         }
         scope.launch { preferences.state.drop(1).collect { renderWindows(true) } }
         scope.launch {
@@ -69,13 +90,9 @@ class MonitorService : Service() {
                 .distinctUntilChanged().drop(1).collect { renderWindows(true) }
         }
         scope.launch {
-            var wasRecording = false
-            CaptureRecorder.state.collect { state ->
+            CaptureRecorder.state.map { it.session to it.seconds }.distinctUntilChanged().collect {
                 renderWindows(false)
-                if (MonitorRuntime.state.value.running && wasRecording != state.active) {
-                    wasRecording = state.active
-                    refreshNotice(force = true)
-                }
+                if (MonitorRuntime.state.value.running) refreshNotice()
             }
         }
         scope.launch {
@@ -86,6 +103,11 @@ class MonitorService : Service() {
                     if (elapsedMs() >= accessAt) {
                         if (!requiredAccess()) break
                         accessAt = elapsedMs() + 5000
+                    }
+                    // Coroutine delays use uptime. Reconcile elapsed realtime after sleep.
+                    val capture = CaptureRecorder.state.value
+                    if (capture.active && capture.expired(elapsedMs())) {
+                        CaptureRecorder.stop(false, expectedSession = capture.session)
                     }
                     CaptureRecorder.clock()
                     launch { CaptureRecorder.checkpoint() }
@@ -99,7 +121,15 @@ class MonitorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            QUICK -> {
+                if (MonitorRuntime.state.value.running) openQuick(true)
+                else if (MonitorRuntime.state.value.initializing) {
+                    quickRequested = true
+                    shadeRequested = true
+                } else stopSelf()
+            }
             STOP -> {
+                quick.close()
                 preferences.resumeWanted = false
                 if (!stopping) {
                     stopping = true
@@ -118,6 +148,9 @@ class MonitorService : Service() {
             RECORD_GAME -> if (MonitorRuntime.state.value.running) beginRecording(fromWindow = true) else stopSelf()
             START -> {
                 val state = MonitorRuntime.state.value
+                if (intent.getBooleanExtra("quick", false)) {
+                    if (state.running) openQuick(false) else quickRequested = true
+                }
                 if (intent.getBooleanExtra("record", false)) {
                     recordRequested = true
                     gameRecordRequested = intent.getBooleanExtra("fromGame", false)
@@ -140,13 +173,32 @@ class MonitorService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun beginRecording(fromWindow: Boolean = false) {
+    private fun openQuick(fromShade: Boolean) {
+        if (stopping) return
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "请允许 MoPulse 显示在其他应用上层", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!requiredAccess()) return
+        if (MonitorRuntime.overlaySuppressed.value || getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) {
+            Toast.makeText(this, "请解锁屏幕并完成显示确认后重试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // Service PendingIntents do not collapse every vendor's shade. Never launch a trampoline.
+        if (fromShade) scope.launch {
+            val result = RootCommands.collapseShade()
+            if (!result.success) MonitorDiagnostics.event("quick/shade", "系统未允许收起通知栏")
+        }
+        quick.show()
+    }
+
+    private fun beginRecording(fromWindow: Boolean = false, limitSeconds: Long? = null) {
         val state = MonitorRuntime.state.value
         val owner = state.id ?: return
         if (stopping || !requiredAccess()) return
         recordRequested = false
         val source = lastExternal.takeIf { fromWindow && elapsedMs() - lastExternalAt < 12_000 }
-        scope.launch { CaptureRecorder.start(this@MonitorService, owner, source?.target, source?.name) }
+        scope.launch { CaptureRecorder.start(this@MonitorService, owner, source?.target, source?.name, limitSeconds) }
     }
 
     private fun verifyAndBegin() {
@@ -170,6 +222,11 @@ class MonitorService : Service() {
                 preferences.resumeWanted = true
                 renderWindows(true)
                 refreshNotice(force = true)
+                if (quickRequested) {
+                    openQuick(shadeRequested)
+                    quickRequested = false
+                    shadeRequested = false
+                }
                 if (recordRequested) beginRecording(gameRecordRequested)
                 true
             }
@@ -262,7 +319,6 @@ class MonitorService : Service() {
         MonitorRuntime.set(previous.copy(seconds = (elapsedMs() - previous.startedAt) / 1000L,
             frames = frames, power = power, refreshHz = hz))
         renderWindows()
-        refreshNotice()
     }
 
     private fun begin() {
@@ -340,6 +396,7 @@ class MonitorService : Service() {
     }
 
     override fun onDestroy() {
+        quick.close()
         scope.cancel()
         MonitorDiagnostics.event("service/closed", "监测服务已销毁；释放采样与悬浮窗")
         CoroutineScope(Dispatchers.IO).launch { MonitorDiagnostics.checkpoint(this@MonitorService) }
@@ -359,40 +416,20 @@ class MonitorService : Service() {
 
     private fun refreshNotice(force: Boolean = false) {
         val presentation = quickNotice(MonitorRuntime.state.value, CaptureRecorder.state.value)
-        if (presentation == shownNotice || (!force && elapsedMs() - noticeAt < 900)) return
+        if (!force && presentation == shownNotice) return
         shownNotice = presentation
-        noticeAt = elapsedMs()
         runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(presentation)) }
     }
 
     private fun notification(presentation: QuickNotice = quickNotice(MonitorRuntime.state.value, CaptureRecorder.state.value)): Notification {
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(MONITOR_CHANNEL, "性能监测", NotificationManager.IMPORTANCE_LOW),
-        )
-        val launch = PendingIntent.getActivity(this, 101,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        fun action(code: Int, event: String, title: String): Notification.Action {
-            val pending = PendingIntent.getService(this, code, Intent(this, MonitorService::class.java).setAction(event),
-                PendingIntent.FLAG_IMMUTABLE)
-            return Notification.Action.Builder(null, title, pending).build()
-        }
-        val launchOptions = if (Build.VERSION.SDK_INT >= 36) ActivityOptions.makeBasic()
-            .setPendingIntentCreatorBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS).toBundle()
-        else if (Build.VERSION.SDK_INT >= 35) ActivityOptions.makeBasic()
-            .setPendingIntentCreatorBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED).toBundle()
-        else null
-        val panel = PendingIntent.getActivity(this, 105, QuickControlActivity.intent(this),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT, launchOptions)
+        val panel = PendingIntent.getService(this, 105,
+            Intent(this, MonitorService::class.java).setAction(QUICK), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, MONITOR_CHANNEL)
             .setSmallIcon(R.drawable.ic_monitor_status).setContentTitle(presentation.title)
-            .setContentText(presentation.text).setStyle(Notification.BigTextStyle().bigText(presentation.text))
-            .setContentIntent(launch).setOngoing(true).setOnlyAlertOnce(true)
+            .setContentText(presentation.text)
+            .setContentIntent(panel).setOngoing(true).setOnlyAlertOnce(true)
             .setColor(0xff007aff.toInt()).setShowWhen(false)
             .setCategory(Notification.CATEGORY_SERVICE)
-            .addAction(Notification.Action.Builder(null, "快捷控制", panel).build())
-            .addAction(if (presentation.recording) action(104, RECORD_STOP, "结束性能记录") else action(106, RECORD_GAME, "开始性能记录"))
-            .addAction(action(103, UNLOCK, "解锁悬浮监视窗"))
             .build()
     }
 
@@ -403,6 +440,7 @@ class MonitorService : Service() {
         internal const val RECORD_START = "com.moqiu.monex.pulse.monitor.RECORD_START"
         internal const val RECORD_STOP = "com.moqiu.monex.pulse.monitor.RECORD_STOP"
         internal const val RECORD_GAME = "com.moqiu.monex.pulse.monitor.RECORD_GAME"
+        private const val QUICK = "com.moqiu.monex.pulse.monitor.QUICK"
         private const val NOTIFICATION = 3091
     }
 }
@@ -410,12 +448,10 @@ class MonitorService : Service() {
 internal data class QuickNotice(val title: String, val text: String, val recording: Boolean)
 
 internal fun quickNotice(monitor: MonitorState, capture: CaptureState): QuickNotice {
-    val fps = monitor.frames.stats.liveFps.number(1) ?: "—"
-    val watts = monitor.power.watts.number(2)?.let { "$it W" } ?: "—"
-    val power = if (monitor.power.direction == PowerDirection.Charging) "充电" else "功耗"
-    val status = if (monitor.running) "监测中" else "正在启动监测"
-    val record = if (capture.active) "记录中 · ${elapsedLabel(capture.seconds)}" else "未录制"
-    val headline = if (capture.active) "MoPulse · 记录中" else "MoPulse · $status"
-    val readings = "FPS $fps · $power $watts"
-    return QuickNotice(headline, if (capture.active) "$record\n$readings" else "$readings · $record", capture.active)
+    val status = when {
+        capture.active -> "记录中 · ${elapsedLabel(capture.seconds)}"
+        monitor.running -> "监测中"
+        else -> "正在启动监测"
+    }
+    return QuickNotice("MoPulse", "$status  ·  轻点打开快捷控制", capture.active)
 }
