@@ -1,0 +1,19 @@
+<resources>
+    <color name="mopulse_icon_background">#10182A</color>
+    <string name="tile_record">性能记录</string>
+    <string name="tile_windows">悬浮监视窗</string>
+    <string name="app_name">MoPulse</string>
+    <style name="Theme.Pulse" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">#F5F5F7</item>
+        <item name="android:windowSplashScreenBackground">@color/mopulse_icon_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_mopulse_wave</item>
+    </style>
+    <style name="Theme.Pulse.Quick" parent="Theme.Pulse">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+</resources>

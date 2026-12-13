@@ -1,0 +1,228 @@
+MoPulse — third-party acknowledgements
+Copyright and license texts are stored beside this file. Module versions describe the resolved acceptance build before R8.
+Glasmio upstream notices also credit original portions from AndroidLiquidGlass and other contributors.
+MeiLoX (62f94e5e031253463fce2adca6e3ed57f6dfad6f) was studied as an interaction reference. Thank you to its maintainers.
+
+Glasmio · Apache-2.0
+NEORUAA、Kyant 及 Glasmio 贡献者 · 0.1.6 · 611819ef9d62a65ebe7cff01275d234a450bf958
+https://github.com/NEORUAA/Glasmio/tree/v0.1.6
+底栏折射、玻璃原生形变、顶部滚动渐进模糊、按钮、选择器、输入、偏好、菜单及面板。icons/ui AAR 仅过滤单独授权的 Apple 素材。
+Glasmio-LICENSE.txt
+Glasmio-THIRD_PARTY_NOTICES.md
+io.github.neoruaa.glasmio:glasmio-core:0.1.6
+io.github.neoruaa.glasmio:glasmio-glass:0.1.6
+io.github.neoruaa.glasmio:glasmio-icons:0.1.6
+io.github.neoruaa.glasmio:glasmio-preference:0.1.6
+io.github.neoruaa.glasmio:glasmio-scaffold:0.1.6
+io.github.neoruaa.glasmio:glasmio-ui:0.1.6
+
+Capsule · Apache-2.0
+Kyant 及贡献者 · 2.1.3
+https://github.com/Kyant0/Capsule
+提供 Glasmio 连续曲率几何。
+Capsule-LICENSE.txt
+io.github.kyant0:capsule:2.1.3
+
+Miuix · Apache-2.0
+Miuix 贡献者 · 0.9.3
+https://github.com/compose-miuix-ui/miuix
+Glasmio Scaffold 的安全区域、回弹与滚动条基础实现。
+Miuix-LICENSE.txt
+top.yukonga.miuix.kmp:miuix-core-android:0.9.3
+top.yukonga.miuix.kmp:miuix-navigation3-ui-android:0.9.3
+top.yukonga.miuix.kmp:miuix-shader-android:0.9.3
+top.yukonga.miuix.kmp:miuix-squircle-android:0.9.3
+top.yukonga.miuix.kmp:miuix-ui-android:0.9.3
+
+SFCompose · Apache-2.0
+Bill Heitbrink 及贡献者 · 0.1.2
+https://github.com/Nevodev/SFCompose
+提供 Glasmio 图标解析接口。使用自行绘制的线性符号与公开 Material 矢量回退。
+SFCompose-LICENSE.txt
+io.github.nevodev:sfcompose:0.1.2
+
+Reorderable · Apache-2.0
+Calvin Liang 及贡献者 · 3.1.0
+https://github.com/Calvin-LL/Reorderable
+Glasmio 的 Compose 排序组件依赖。
+Reorderable-LICENSE.txt
+sh.calvin.reorderable:reorderable-android:3.1.0
+
+MaterialKolor · MIT
+Jordan D及贡献者 · 4.1.1
+https://github.com/jordond/materialkolor
+Miuix 色彩工具的依赖。
+MaterialKolor-LICENSE.txt
+com.materialkolor:material-color-utilities-android:4.1.1
+
+Poko · Apache-2.0
+Drew Hamilton 及贡献者 · 0.21.1
+https://github.com/drewhamilton/Poko
+AndroidX Navigation3 依赖的注解。
+Poko-LICENSE.txt
+dev.drewhamilton.poko:poko-annotations-jvm:0.21.1
+
+Shapes · Apache-2.0
+Kyant 及 Shapes 贡献者 · 1.2.1
+https://github.com/Kyant0/Shapes/tree/1.2.1
+提供胶囊形轮廓。
+shapes-LICENSE.txt
+shapes-NOTICE.txt
+io.github.kyant0:shapes-android:1.2.1
+
+libsu Core · Apache-2.0
+John “topjohnwu” Wu 及 libsu 贡献者 · 6.0.0
+https://github.com/topjohnwu/libsu/tree/6.0.0
+Root Shell 启动、身份验证和类型化显示事务命令。未修改 libsu 上游代码。
+libsu-LICENSE.txt
+libsu-NOTICE.txt
+com.github.topjohnwu.libsu:core:6.0.0
+
+AndroidX / Jetpack Compose · Apache-2.0
+The Android Open Source Project、Google 与 AndroidX 贡献者 · 见组件清单
+https://github.com/androidx/androidx
+Jetpack Compose Android、Activity、生命周期、Window 与其他基础组件。
+androidx-LICENSE.txt
+androidx-NOTICE.txt
+androidx.activity:activity-compose:1.13.0
+androidx.activity:activity-ktx:1.13.0
+androidx.activity:activity:1.13.0
+androidx.annotation:annotation-experimental:1.4.1
+androidx.annotation:annotation-jvm:1.10.0
+androidx.arch.core:core-common:2.2.0
+androidx.arch.core:core-runtime:2.2.0
+androidx.autofill:autofill:1.0.0
+androidx.collection:collection-jvm:1.6.0
+androidx.collection:collection-ktx:1.6.0
+androidx.compose.animation:animation-android:1.12.1
+androidx.compose.animation:animation-core-android:1.12.1
+androidx.compose.foundation:foundation-android:1.12.1
+androidx.compose.foundation:foundation-layout-android:1.12.1
+androidx.compose.material3:material3-android:1.4.0
+androidx.compose.material3:material3-window-size-class-android:1.4.0
+androidx.compose.material:material-icons-core-android:1.7.8
+androidx.compose.material:material-icons-extended-android:1.7.8
+androidx.compose.material:material-ripple-android:1.8.1
+androidx.compose.runtime:runtime-android:1.12.1
+androidx.compose.runtime:runtime-annotation-android:1.12.1
+androidx.compose.runtime:runtime-retain-android:1.12.1
+androidx.compose.runtime:runtime-saveable-android:1.12.1
+androidx.compose.ui:ui-android:1.12.1
+androidx.compose.ui:ui-geometry-android:1.12.1
+androidx.compose.ui:ui-graphics-android:1.12.1
+androidx.compose.ui:ui-text-android:1.12.1
+androidx.compose.ui:ui-unit-android:1.12.1
+androidx.compose.ui:ui-util-android:1.12.1
+androidx.concurrent:concurrent-futures:1.1.0
+androidx.core:core-ktx:1.19.1
+androidx.core:core-viewtree:1.0.0
+androidx.core:core:1.19.1
+androidx.customview:customview-poolingcontainer:1.0.0
+androidx.emoji2:emoji2:1.4.0
+androidx.graphics:graphics-path:1.0.1
+androidx.interpolator:interpolator:1.0.0
+androidx.lifecycle:lifecycle-common-java8:2.10.0
+androidx.lifecycle:lifecycle-common-jvm:2.10.0
+androidx.lifecycle:lifecycle-livedata-core:2.10.0
+androidx.lifecycle:lifecycle-process:2.10.0
+androidx.lifecycle:lifecycle-runtime-android:2.10.0
+androidx.lifecycle:lifecycle-runtime-compose-android:2.10.0
+androidx.lifecycle:lifecycle-runtime-ktx-android:2.10.0
+androidx.lifecycle:lifecycle-viewmodel-android:2.10.0
+androidx.lifecycle:lifecycle-viewmodel-ktx:2.10.0
+androidx.lifecycle:lifecycle-viewmodel-savedstate-android:2.10.0
+androidx.navigation3:navigation3-runtime-android:1.2.0
+androidx.navigationevent:navigationevent-android:1.1.2
+androidx.navigationevent:navigationevent-compose-android:1.1.2
+androidx.profileinstaller:profileinstaller:1.4.0
+androidx.savedstate:savedstate-android:1.4.0
+androidx.savedstate:savedstate-compose-android:1.4.0
+androidx.savedstate:savedstate-ktx:1.4.0
+androidx.startup:startup-runtime:1.1.1
+androidx.tracing:tracing:1.2.0
+androidx.versionedparcelable:versionedparcelable:1.1.1
+androidx.window:window-core-android:1.5.0
+androidx.window:window:1.5.0
+
+Compose Multiplatform · Apache-2.0
+JetBrains、The Android Open Source Project 与贡献者 · 1.12.0
+https://github.com/JetBrains/compose-multiplatform
+形状组件依赖的 Compose Android 平台适配构件。
+compose-LICENSE.txt
+compose-NOTICE.txt
+org.jetbrains.compose.runtime:runtime-android:1.12.0
+org.jetbrains.compose.runtime:runtime-saveable-android:1.12.0
+org.jetbrains.compose.ui:ui-android:1.12.0
+org.jetbrains.compose.ui:ui-geometry-android:1.12.0
+org.jetbrains.compose.ui:ui-graphics-android:1.12.0
+org.jetbrains.compose.ui:ui-text-android:1.12.0
+org.jetbrains.compose.ui:ui-unit-android:1.12.0
+org.jetbrains.compose.ui:ui-util-android:1.12.0
+
+Kotlin Standard Library · Apache-2.0
+JetBrains s.r.o. 及 Kotlin 贡献者 · 2.4.21
+https://github.com/JetBrains/kotlin/tree/v2.4.21
+Kotlin 标准库。
+kotlin-LICENSE.txt
+kotlin-NOTICE.txt
+org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.0
+org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.0
+org.jetbrains.kotlin:kotlin-stdlib:2.4.21
+
+kotlinx.coroutines · Apache-2.0
+JetBrains s.r.o. 及贡献者 · 1.9.0
+https://github.com/Kotlin/kotlinx.coroutines/tree/1.9.0
+状态流、后台读取、线程调度及异步权限流程。
+coroutines-LICENSE.txt
+org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0
+org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.9.0
+
+kotlinx.serialization · Apache-2.0
+JetBrains s.r.o. 及贡献者 · 1.7.3
+https://github.com/Kotlin/kotlinx.serialization/tree/v1.7.3
+AndroidX 的序列化基础模块。
+serialization-LICENSE.txt
+org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.7.3
+
+JetBrains Java Annotations · Apache-2.0
+JetBrains s.r.o. 及贡献者 · 23.0.0
+https://github.com/JetBrains/java-annotations
+Kotlin 与协程等基础组件使用的 JVM 注解。
+annotations-LICENSE.txt
+org.jetbrains:annotations:23.0.0
+
+Guava ListenableFuture · Apache-2.0
+Google Guava 与贡献者 · 1.0
+https://github.com/google/guava
+AndroidX concurrent-futures 的 ListenableFuture 接口。
+guava-LICENSE.txt
+guava-NOTICE.txt
+com.google.guava:listenablefuture:1.0
+
+JSpecify · Apache-2.0
+The JSpecify Authors · 1.0.0
+https://github.com/jspecify/jspecify/tree/v1.0.0
+AndroidX 使用的 Java 空值语义注解。
+jspecify-LICENSE.txt
+org.jspecify:jspecify:1.0.0
+
+SeriaHud · MIT
+seriaTvT 及 SeriaHud 贡献者 · bbccf9bc81a52fb7e6bf31c7083d8bf174d2d5f9
+https://github.com/seriaTvT/SeriaHud/tree/bbccf9bc81a52fb7e6bf31c7083d8bf174d2d5f9
+移植 MonitorManager 的 SurfaceFlinger 图层名和第二列呈现时间戳解析。适配统一 Root 通道、归属校验、单图层选择和连续性统计。
+SeriaHud-LICENSE.txt
+本地源码
+
+FPS Meter Android · MIT
+Romel Brosas（rdevz-ph）及 FPS Meter Android 贡献者 · d51f6ebd28b51b08426f51af2ee3caff7730f4ea
+https://github.com/rdevz-ph/FPS-Meter-Android/tree/d51f6ebd28b51b08426f51af2ee3caff7730f4ea
+移植 SurfaceFlingerFpsMonitor 的 TimeStats 分图层文本解析。使用本地图层归属与计数差分，按实测窗口输出 FPS。
+FPS-Meter-Android-LICENSE.txt
+本地源码
+
+akiHz · MIT
+Copyright (c) 2026 anlaki
+https://github.com/anlaki-py/akihz/tree/bba20c7569b2f73f38e6f2ced64d727a3122c21e
+NativeRateKeys.kt adapts OEM routing, selected settings keys and value mapping from
+OemSettingsStrategy.kt, OemKeyCatalog.kt and RefreshRateSettingValue.kt.
+See akiHz-LICENSE.txt for the original MIT license.

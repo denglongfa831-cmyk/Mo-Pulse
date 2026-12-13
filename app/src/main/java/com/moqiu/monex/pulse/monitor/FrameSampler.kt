@@ -1,0 +1,401 @@
+package com.moqiu.monex.pulse.monitor
+
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
+import com.moqiu.monex.pulse.permissions.CommandResult
+import com.moqiu.monex.pulse.permissions.MonitorRead
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+
+internal class RootSessionLost(message: String) : Exception(message)
+
+internal class FrameSampler(private val context: Context, private val root: MonitorChannel) {
+    private val power = context.getSystemService(PowerManager::class.java)
+    private val keyguard = context.getSystemService(KeyguardManager::class.java)
+    private var target: ForegroundApp? = null
+    private var name: String? = null
+    private var game = false
+    private var pids = emptySet<Int>()
+    private var source: FrameSource? = null
+    private var layer: String? = null
+    private var tracker = FrameAccumulator()
+    private var counted = CounterFrameStats()
+    private var reason = "正在检查系统帧数据"
+    private var lastEvent = 0L
+    private var nextDiscovery = 0L
+    private var nextRead = 0L
+    private var nextCheck = 0L
+    private var nextStatsRetry = 0L
+    private var nextTrace = 0L
+    private var preferNative = false
+    private var lastCounts: Pair<Long, TimeStatsDump>? = null
+    private var statsMisses = 0
+    private var counterWindow: Long? = null
+    private var enabledStats = false
+
+    private enum class FrameSource(val label: String) {
+        Latency("Root · SurfaceFlinger latency"),
+        TimeStats("Root · SurfaceFlinger TimeStats 区间 FPS"),
+        Timeline("Root · Perfetto FrameTimeline"),
+        Hwui("Root · HWUI 实际呈现"),
+    }
+
+    suspend fun run(publish: (FramePulse) -> Unit) {
+        var nextForeground = 0L
+        var nextPublish = 0L
+        try {
+            while (currentCoroutineContext().isActive) {
+                val now = elapsedMs()
+                if (!power.isInteractive || keyguard.isKeyguardLocked) {
+                    if (target != null) changeTarget(null)
+                    reason = "屏幕锁定或熄灭，帧采集已暂停"
+                    publish(snapshot())
+                    nextForeground = 0
+                    delay(1200)
+                    continue
+                }
+                if (now >= nextForeground) {
+                    val found = foreground()
+                    if (found == null) {
+                        publish(FramePulse(target = target, name = name, layer = layer, source = source?.label, reason = reason))
+                        nextForeground = elapsedMs() + 500
+                        delay(500)
+                        continue
+                    }
+                    val next = found.takeUnless { it.packageName == context.packageName || it.packageName == "com.android.systemui" }
+                    if (target?.packageName != next?.packageName || target?.activity != next?.activity ||
+                        next?.task != null && target?.task != null && target?.task != next.task
+                    ) {
+                        changeTarget(next)
+                        publish(snapshot())
+                    }
+                    if (next == null) reason = "切到其他应用或游戏后读取其呈现帧"
+                    nextForeground = elapsedMs() + 1350
+                }
+                val measuredWindow = target?.let(::sample) ?: false
+                if (measuredWindow || (source != FrameSource.TimeStats && elapsedMs() >= nextPublish)) {
+                    publish(snapshot())
+                    nextPublish = elapsedMs() + 925
+                }
+                delay(200)
+            }
+        } finally {
+            stopTimeStats()
+        }
+    }
+
+    private fun foreground(): ForegroundApp? {
+        // WindowManager reflects the focused display, including fullscreen games and multi-window.
+        val focus = root.read(MonitorRead.Focus)
+        val focused = focus.takeIf { it.success }?.output?.let(::readWindowFocus)
+        if (focused != null && focused.packageName != "com.android.systemui") return focused
+        val activity = root.read(MonitorRead.Foreground)
+        if (activity.success) readForeground(activity.output)?.let { return it }
+        if (focused != null) return focused
+        reason = "前台应用识别失败 · Window ${status(focus)} · Activity ${status(activity)}"
+        MonitorDiagnostics.event("fps/foreground", reason, 6000)
+        return null
+    }
+
+    private fun changeTarget(next: ForegroundApp?) {
+        stopTimeStats()
+        target = next
+        source = null
+        layer = null
+        tracker = FrameAccumulator()
+        counted = CounterFrameStats()
+        name = null
+        game = false
+        pids = emptySet()
+        preferNative = false
+        lastEvent = 0
+        nextRead = 0
+        nextCheck = 0
+        nextDiscovery = 0
+        nextStatsRetry = 0
+        nextTrace = 0
+        if (next == null) return
+        reason = "正在绑定前台应用图层"
+        val pm = context.packageManager
+        runCatching {
+            val info = pm.getApplicationInfo(next.packageName, 0)
+            name = pm.getApplicationLabel(info).toString()
+            game = info.category == ApplicationInfo.CATEGORY_GAME
+        }
+        if (name == null) name = next.packageName
+        MonitorDiagnostics.event("fps/target", "package=${next.packageName} activity=${next.activity} task=${next.task} game=$game")
+    }
+
+    // Only the currently selected interface polls. Discovery on another interface begins after loss.
+    private fun sample(app: ForegroundApp): Boolean {
+        if (elapsedMs() < nextRead) return false
+        return when (source) {
+            FrameSource.Latency -> {
+                latency(app)
+                false
+            }
+            FrameSource.TimeStats -> readTimeStats(app)
+            FrameSource.Timeline -> timeline(app)
+            FrameSource.Hwui -> {
+                if (!hwui(app)) nextDiscovery = 0
+                else reconsiderActivityWindow(app)
+                false
+            }
+            null -> discover(app)
+        }
+    }
+
+    private fun discover(app: ForegroundApp): Boolean {
+        val now = elapsedMs()
+        if (now >= nextDiscovery && findLatency(app)) return false
+        if (now >= nextStatsRetry) {
+            beginTimeStats()
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= 31 && now >= nextTrace && timeline(app)) return true
+        if (!preferNative && !game && hwui(app)) return false
+        nextRead = elapsedMs() + 650
+        return false
+    }
+
+    private fun findLatency(app: ForegroundApp): Boolean {
+        nextDiscovery = elapsedMs() + 3500
+        val listing = root.read(MonitorRead.Layers, app.packageName)
+        if (!listing.success) {
+            reason = "SurfaceFlinger 图层枚举失败（${status(listing)}）"
+            return false
+        }
+        val groups = renderLayerGroups(listing.output, app)
+        preferNative = groups.flatten().any(::isNativeLayer)
+        val candidates = groups.flatten().filter { !preferNative || isNativeLayer(it) }.take(4)
+        MonitorDiagnostics.event("fps/candidates", "package=${app.packageName} latency=${candidates.joinToString(" | ")}", 4000)
+        if (candidates.isEmpty()) {
+            reason = "未找到归属于前台应用的可呈现图层"
+            return false
+        }
+        val result = root.read(MonitorRead.PresentBatch, candidates.joinToString("\n"))
+        val now = System.nanoTime()
+        val answers = latencyBatch(result.output, candidates.size)
+        val ranks = groups.flatMapIndexed { index, names -> names.map { it to index } }.toMap()
+        val selected = candidates.zip(answers).mapNotNull { (candidate, answer) ->
+            val times = presentTimes(answer.raw, now)
+            logLatency(candidate, CommandResult(answer.code, answer.raw, result.error), times, now)
+            if (answer.code == 0 && fresh(times, now)) LayerTimes(candidate, times) else null
+        }.minWithOrNull(compareBy<LayerTimes> { ranks[it.name] }.thenByDescending { recentCount(it.times, now) })
+        if (selected == null) {
+            reason = "目标图层无新呈现时间戳（${status(result)}）"
+            return false
+        }
+        bind(FrameSource.Latency, selected.name, "选择有新呈现帧的前台图层")
+        tracker.seed(selected.times)
+        lastEvent = selected.times.last()
+        reason = "目标图层已绑定，正在等待新帧"
+        nextRead = elapsedMs() + 350
+        nextCheck = elapsedMs() + 5000
+        return true
+    }
+
+    private fun latency(app: ForegroundApp) {
+        val chosen = checkNotNull(layer)
+        val result = root.read(MonitorRead.Present, chosen)
+        val now = System.nanoTime()
+        val times = if (result.success) presentTimes(result.output, now) else emptyList()
+        logLatency(chosen, result, times, now)
+        if (fresh(times, now)) {
+            tracker.addRing(times)
+            lastEvent = maxOf(lastEvent, times.last())
+            reason = "目标图层实际呈现时间戳"
+            nextRead = elapsedMs() + 330
+            if (!isNativeLayer(chosen)) reconsiderActivityWindow(app)
+            return
+        }
+        if (result.success && now - lastEvent <= 1_800_000_000L) {
+            reason = "当前图层暂时无新呈现"
+            nextRead = elapsedMs() + 330
+            return
+        }
+        bind(null, null, "原图层无新帧（${status(result)}），重新枚举")
+        nextDiscovery = 0
+        nextRead = 0
+    }
+
+    private fun reconsiderActivityWindow(app: ForegroundApp) {
+        // A game can replace its initial UI window with a BLAST/SurfaceView after loading.
+        if (elapsedMs() < nextCheck) return
+        nextCheck = elapsedMs() + 5000
+        val listing = root.read(MonitorRead.Layers, app.packageName)
+        if (!listing.success || renderLayerGroups(listing.output, app).none { it.any(::isNativeLayer) }) return
+        bind(null, null, "出现原生渲染图层，重新绑定")
+        nextDiscovery = 0
+        nextRead = 0
+    }
+
+    private fun beginTimeStats() {
+        // FrameX uses SurfaceFlinger TimeStats; use per-layer cumulative snapshots without
+        // clearing global counters or adopting the compositor-wide average.
+        val before = System.nanoTime()
+        val first = root.read(MonitorRead.TimeStatsStart)
+        val observed = (before + System.nanoTime()) / 2
+        if (!first.success) {
+            reason = "TimeStats 无法启用（${status(first)}）"
+            MonitorDiagnostics.event("fps/timestats", reason, 4000)
+            nextStatsRetry = elapsedMs() + 10_000
+            nextRead = elapsedMs() + 200
+            return
+        }
+        enabledStats = first.output.isBlank()
+        lastCounts = if (first.output.isNotBlank()) observed to parseTimeStats(first.output) else null
+        statsMisses = 0
+        bind(FrameSource.TimeStats, null, reason)
+        reason = "TimeStats 正在建立目标图层计数基线"
+        nextRead = elapsedMs() + 850
+    }
+
+    private fun readTimeStats(app: ForegroundApp): Boolean {
+        val before = System.nanoTime()
+        val reply = root.read(MonitorRead.TimeStats)
+        val observed = (before + System.nanoTime()) / 2
+        nextRead = elapsedMs() + 850
+        val dump = reply.takeIf { it.success && it.output.isNotBlank() }?.output?.let(::parseTimeStats)
+        val previous = lastCounts
+        val candidates = if (previous == null || dump == null) emptyList()
+            else timeStatsDeltas(previous.second, dump, observed - previous.first, app)
+        lastCounts = dump?.let { observed to it }
+        val ownedNames = dump?.layers?.values.orEmpty().filter {
+            it.owner == app.packageName || (it.owner == null && layerBelongsTo(it.name, app.packageName))
+        }.map { it.name }
+        val native = preferNative || ownedNames.any(::isNativeLayer)
+        val ranked = renderLayerGroups(ownedNames.joinToString("\n"), app)
+        val ranks = ranked.flatMapIndexed { index, names -> names.map { it to index } }.toMap()
+        val selected = candidates.filter { !native || isNativeLayer(it.layer) }.filter {
+            it.layer in ranks || (dump?.layers?.get(it.layer)?.owner == app.packageName && !layerBelongsTo(it.layer, app.packageName))
+        }.minWithOrNull(compareBy<CountedFrames> { ranks[it.layer] ?: if (isNativeLayer(it.layer)) 1 else 2 }
+            .thenByDescending { it.layer == layer }.thenByDescending { it.count })
+        MonitorDiagnostics.event("fps/timestats", "package=${app.packageName} exit=${reply.exitCode} owners=${ownedNames.take(8)} " +
+            "layer=${selected?.layer} frames=${selected?.count} windowNs=${selected?.durationNs} fps=${selected?.fps} " +
+            "error=${reply.error ?: if (selected == null) "no advancing attributable counter" else "-"}", 4200)
+        if (selected != null) {
+            bind(FrameSource.TimeStats, selected.layer, "目标图层计数持续增长")
+            counted.add(selected)
+            counterWindow = selected.durationNs
+            reason = "TimeStats 区间呈现 FPS，系统未提供逐帧时间戳"
+            statsMisses = 0
+            return true
+        }
+        reason = "TimeStats 无目标图层的新呈现计数（${status(reply)}）"
+        if (++statsMisses >= 4) {
+            stopTimeStats()
+            bind(null, null, reason)
+            nextStatsRetry = elapsedMs() + 12_000
+            nextTrace = 0
+            nextRead = 0
+        }
+        return true
+    }
+
+    private fun stopTimeStats() {
+        if (enabledStats) runCatching { root.read(MonitorRead.TimeStatsStop) }
+        enabledStats = false
+        lastCounts = null
+    }
+
+    private fun timeline(app: ForegroundApp): Boolean {
+        if (pids.isEmpty()) {
+            val result = root.read(MonitorRead.Pids, app.packageName)
+            pids = result.output.split(Regex("\\s+")).mapNotNull(String::toIntOrNull).filter { it > 0 }.toSet()
+        }
+        val reply = root.read(MonitorRead.Trace)
+        val now = SystemClock.elapsedRealtimeNanos()
+        val decoded = decodeTracePayload(reply)
+        val trace = decoded?.let { parseFrameTrace(it, app, pids, now) }
+        val all = trace?.layers.orEmpty()
+        if (all.keys.any(::isNativeLayer)) preferNative = true
+        val selected = all.map { (name, times) -> LayerTimes(name, times) }
+            .filter { fresh(it.times, now) && (!preferNative || isNativeLayer(it.name)) }
+            .maxWithOrNull(compareBy<LayerTimes> { it.name == layer }.thenBy { recentCount(it.times, now) })
+        MonitorDiagnostics.event("fps/timeline", "exit=${reply.exitCode} bytes=${decoded?.size ?: 0} " +
+            "surfaces=${trace?.surfaces} candidates=${all.keys.take(8)} layer=${selected?.name} " +
+            "timestamps=${selected?.times?.takeLast(6)} actual=${selected?.times?.size} error=${reply.error ?: trace?.failure ?: "-"}",
+            if (selected == null) 4000 else 6000)
+        nextTrace = elapsedMs() + if (selected == null) 4500 else 0
+        if (selected == null) {
+            if (source == FrameSource.Timeline) bind(null, null, "FrameTimeline 无可归属的实际呈现")
+            reason = reply.error ?: trace?.failure ?: "FrameTimeline 无可归属的实际呈现"
+            nextRead = elapsedMs() + 150
+            return false
+        }
+        bind(FrameSource.Timeline, selected.name, "FrameTimeline 匹配到图层与实际呈现")
+        val newTimes = selected.times.filter { it > lastEvent }
+        tracker.addWindow(newTimes)
+        if (newTimes.isNotEmpty()) lastEvent = newTimes.last()
+        reason = "FrameTimeline 目标图层实际呈现"
+        nextRead = elapsedMs() + 100
+        return true
+    }
+
+    private fun hwui(app: ForegroundApp): Boolean {
+        val reply = root.read(MonitorRead.UiFrames, app.packageName)
+        val now = System.nanoTime()
+        val times = if (reply.success) uiPresentTimes(reply.output, app, now) else emptyList()
+        MonitorDiagnostics.event("fps/hwui", "exit=${reply.exitCode} valid=${times.size} rawPresentNs=${times.takeLast(6)} " +
+            "error=${reply.error ?: "-"}", 6000)
+        nextRead = elapsedMs() + 510
+        if (!fresh(times, now) || (source == FrameSource.Hwui && now - lastEvent > 1_800_000_000L)) {
+            if (source == FrameSource.Hwui) bind(null, null, "HWUI 无有效实际呈现（${status(reply)}）")
+            return false
+        }
+        bind(FrameSource.Hwui, null, "普通应用窗口有明确 HWUI 呈现时间戳")
+        if (lastEvent == 0L) {
+            tracker.seed(times)
+            nextCheck = elapsedMs() + 5000
+        } else tracker.addRing(times)
+        lastEvent = maxOf(lastEvent, times.last())
+        reason = "应用 HWUI 实际呈现帧"
+        return true
+    }
+
+    private fun bind(nextSource: FrameSource?, nextLayer: String?, why: String) {
+        if (source == nextSource && layer == nextLayer) return
+        val prior = source?.label ?: "正在发现"
+        source = nextSource
+        layer = nextLayer
+        tracker = FrameAccumulator()
+        counted = CounterFrameStats()
+        lastEvent = 0
+        reason = why
+        MonitorDiagnostics.event("fps/source", "package=${target?.packageName} $prior -> ${nextSource?.label} layer=$nextLayer reason=$why")
+    }
+
+    private fun snapshot(): FramePulse {
+        val (metrics, batch) = if (source == FrameSource.TimeStats) {
+            val stats = counted.tick()
+            val window = counterWindow.takeIf { stats.liveFps != null }
+            counterWindow = null
+            stats to FrameBatch(emptyList(), emptyList(), stats.liveFps == null, window)
+        } else tracker.tick()
+        MonitorDiagnostics.event("fps/result", "package=${target?.packageName} source=${source?.label} layer=$layer " +
+            "validIntervals=${batch.intervalsMs.size} fps=${metrics.liveFps} reason=$reason", 4600)
+        val offset = when (source) {
+            FrameSource.Timeline -> 0L
+            FrameSource.Latency, FrameSource.Hwui -> SystemClock.elapsedRealtimeNanos() - System.nanoTime()
+            else -> null
+        }
+        return FramePulse(target, name, layer, source?.label, metrics, batch.copy(elapsedOffsetNs = offset), reason)
+    }
+
+    private data class LayerTimes(val name: String, val times: List<Long>)
+    private fun recentCount(times: List<Long>, now: Long) = times.count { it >= now - 850_000_000L }
+    private fun fresh(times: List<Long>, now: Long) = times.size >= 2 && now - times.last() <= 1_600_000_000L
+    private fun status(result: CommandResult) = result.error?.take(120) ?: "exit=${result.exitCode}"
+
+    private fun logLatency(layer: String, reply: CommandResult, times: List<Long>, now: Long) {
+        MonitorDiagnostics.event("fps/latency/${layer.hashCode()}", "layer=$layer exit=${reply.exitCode} valid=${times.size} " +
+            "rawPresentNs=${times.takeLast(6)} ageNs=${times.lastOrNull()?.let { now - it }} " +
+            "raw=${reply.output.lineSequence().take(3).joinToString(" | ").take(240)} error=${reply.error ?: "-"}", 6500)
+    }
+}

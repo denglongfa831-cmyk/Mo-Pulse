@@ -1,0 +1,123 @@
+package com.moqiu.monex.pulse.permissions
+
+import com.topjohnwu.superuser.Shell
+import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+enum class ReadCommand(val code: Int, vararg val arguments: String) {
+    Identity(1, "/system/bin/id", "-u"),
+    DisplaySize(2, "/system/bin/wm", "size"),
+    DisplayDensity(3, "/system/bin/wm", "density"),
+}
+
+data class CommandResult(
+    val exitCode: Int,
+    val output: String = "",
+    val error: String? = null,
+) {
+    val success get() = exitCode == 0 && error == null
+
+    companion object {
+        fun failure(message: String) = CommandResult(-1, error = message)
+    }
+}
+
+interface PrivilegedCommands {
+    suspend fun execute(command: ReadCommand): CommandResult
+}
+
+internal object RootCommands : PrivilegedCommands {
+    internal fun findSu(): File? = (System.getenv("PATH").orEmpty().split(':').filter(String::isNotBlank) +
+        listOf("/system/bin", "/system/xbin", "/sbin", "/debug_ramdisk"))
+        .asSequence().distinct().map { File(it, "su") }.firstOrNull { it.isFile && it.canExecute() }
+
+    fun hasSu(): Boolean = findSu() != null
+
+    fun openMonitor(): RootMonitorSession? = openMonitor { }
+
+    fun openMonitor(report: (String) -> Unit): RootMonitorSession? {
+        val suPath = findSu()?.absolutePath ?: "su"
+        val process = runCatching { ProcessBuilder(suPath).start() }.getOrElse {
+            report("启动 $suPath 失败：${it.javaClass.simpleName} ${it.message.orEmpty()}")
+            return null
+        }
+        val shell = runCatching { Shell.Builder.create().setTimeout(8).build(process) }.getOrElse {
+            report("libsu 握手失败：${it.javaClass.simpleName} ${it.message.orEmpty()}")
+            process.destroyForcibly()
+            return null
+        }
+        val session = RootMonitorSession(process, shell)
+        val uid = session.read(MonitorRead.Identity)
+        report("$suPath libsuRoot=${shell.isRoot} id -u exit=${uid.exitCode} stdout=${uid.output.trim()} error=${uid.error ?: "-"}")
+        if (shell.isRoot && uid.success && uid.output.trim() == "0") return session
+        session.close()
+        return null
+    }
+
+    override suspend fun execute(command: ReadCommand): CommandResult =
+        run(listOf("/system/bin/timeout", "5") + command.arguments)
+
+    suspend fun display(command: GuardCommand): CommandResult =
+        DisplayGuardTransport.arguments(command)?.let { run(it) }
+            ?: CommandResult.failure("显示事务参数或看门狗资源无效")
+
+    suspend fun releaseLegacyRate(command: com.moqiu.monex.pulse.display.LegacyRateReleaseCommand? = null): CommandResult? {
+        val args = if (command == null) listOf("read") else command.arguments() ?: return null
+        val body = RootCommands::class.java.getResourceAsStream("/legacy-rate-release.sh")
+            ?.bufferedReader()?.use { it.readText() } ?: return null
+        return run(listOf("/system/bin/timeout", "-k", "1", "10", "/system/bin/sh", "-c", body, "monex-upgrade") + args)
+    }
+
+    internal suspend fun refreshRatePolicy(arguments: List<String>): CommandResult {
+        val body = RootCommands::class.java.getResourceAsStream("/refresh-rate-policy.sh")
+            ?.bufferedReader()?.use { it.readText() } ?: return CommandResult.failure("刷新率策略资源不可用")
+        return run(listOf("/system/bin/timeout", "-k", "1", "25", "/system/bin/sh", "-c", body, "mopulse-rate", (android.os.Process.myUid() / 100000).toString()) + arguments)
+    }
+
+    private suspend fun run(arguments: List<String>) = withContext(Dispatchers.IO) {
+        var process: Process? = null
+        try {
+            val started = ProcessBuilder(findSu()?.absolutePath ?: "su").start()
+            process = started
+            Shell.Builder.create().setTimeout(12).build(started).use { shell ->
+                if (!shell.isRoot) return@withContext CommandResult.failure("su 未授予 UID 0")
+                val result = shell.newJob()
+                    .add(arguments.joinToString(" ", transform = DisplayGuardTransport::quote))
+                    .to(arrayListOf(), arrayListOf())
+                    .exec()
+                val error = if (result.isSuccess) null else when (result.code) {
+                    124, 137 -> "Root 命令超时"
+                    else -> (result.err + result.out).joinToString("\n").take(4096).ifBlank { "Root 命令退出码 ${result.code}" }
+                }
+                CommandResult(result.code, result.out.joinToString("\n").take(4096), error)
+            }
+        } catch (_: Exception) {
+            CommandResult.failure("Root 未授权、授权已失效或授权请求超时")
+        } finally {
+            process?.destroyForcibly()
+        }
+    }
+}
+
+internal fun runReadProcess(read: ReadCommand): CommandResult = runCommandProcess(read.arguments.asList(), 5)
+
+private fun runCommandProcess(arguments: List<String>, timeoutSeconds: Long): CommandResult {
+    var process: Process? = null
+    return try {
+        val started = ProcessBuilder(arguments).redirectErrorStream(true).start()
+        process = started
+        if (!started.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+            CommandResult.failure("特权命令超时")
+        } else {
+            val output = started.inputStream.use { ByteArray(4096).let { buffer -> buffer.copyOf(it.read(buffer).coerceAtLeast(0)) } }.decodeToString().trim()
+            val exit = started.exitValue()
+            CommandResult(exit, output, if (exit == 0) null else output.ifBlank { "命令退出码 $exit" })
+        }
+    } catch (_: Exception) {
+        CommandResult.failure("系统无法运行该特权命令")
+    } finally {
+        process?.destroyForcibly()
+    }
+}

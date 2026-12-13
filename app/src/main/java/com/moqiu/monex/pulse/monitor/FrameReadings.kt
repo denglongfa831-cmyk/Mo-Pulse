@@ -1,0 +1,258 @@
+package com.moqiu.monex.pulse.monitor
+
+import kotlin.math.ceil
+import kotlin.math.max
+
+internal data class ForegroundApp(val packageName: String, val activity: String, val task: Int?)
+
+private val topRecord = Regex(
+    """\bu\d+\s+([\w.]+)/([^\s\}\]\)]+)(?:(?:\}\s*|\s+)t(\d+))?""",
+)
+private val layerDisqualifier = Regex(
+    """(?i)^(?:Background|Dim|ColorLayer|Input|NavigationBar|StatusBar|Bounds|ActivityRecord|Task=)|StartingWindow|Splash Screen|snapshot|leash|performance overlay|InputSink""",
+)
+private val topMarker = Regex("""(?i)\b(m?topResumedActivity|m?ResumedActivity)\s*[:=]""")
+private val topOnlyMarker = Regex("""(?i)\bm?topResumedActivity\s*[:=]""")
+private val focusMarker = Regex("""\b(mCurrentFocus|mFocusedApp)\s*[:=]""")
+private val currentFocusMarker = Regex("""\bmCurrentFocus\s*[:=]""")
+private val displayMarker = Regex("""\bmDisplayId\s*[:=]\s*(\d+)""")
+private val displaySection = Regex("""(?i)\bdisplay\s+#(\d+)""")
+private val focusedDisplayMarker = Regex("""\bmTopFocusedDisplayId\s*[:=]\s*(\d+)""")
+
+internal fun readForeground(output: String): ForegroundApp? {
+    fun candidates(marker: Regex): List<ForegroundApp> = output.lineSequence().mapNotNull { line ->
+        val hit = marker.find(line) ?: return@mapNotNull null
+        val groups = topRecord.find(line, hit.range.last + 1)?.groupValues ?: return@mapNotNull null
+        val pkg = groups[1]
+        val activity = if (groups[2].startsWith('.')) pkg + groups[2] else groups[2]
+        ForegroundApp(pkg, activity, groups[3].toIntOrNull())
+    }.distinctBy { it.packageName to it.activity }.toList()
+
+    for (marker in listOf(topOnlyMarker, topMarker, currentFocusMarker, focusMarker)) {
+        val matches = candidates(marker)
+        if (matches.isNotEmpty()) return matches.singleOrNull()
+    }
+    return null
+}
+
+internal fun readWindowFocus(output: String): ForegroundApp? {
+    val focusedId = focusedDisplayMarker.find(output)?.groupValues?.get(1)
+    if (focusedId == null) return readForeground(output)
+    var displayId: String? = null
+    val lines = output.lineSequence().filter { line ->
+        (displayMarker.find(line) ?: displaySection.find(line))?.let { displayId = it.groupValues[1] }
+        displayId == focusedId
+    }.toList()
+    return if (lines.isEmpty()) readForeground(output) else readForeground(lines.joinToString("\n"))
+}
+
+internal fun layerBelongsTo(name: String, packageName: String): Boolean =
+    Regex("""(?<![\w.])${Regex.escape(packageName)}(?![\w.])""").containsMatchIn(name)
+
+internal fun isNativeLayer(name: String): Boolean =
+    name.contains("SurfaceView", ignoreCase = true) ||
+        name.contains("BLAST Consumer", ignoreCase = true) ||
+        name.startsWith("SurfaceTexture", ignoreCase = true)
+
+internal fun isRenderLayer(name: String): Boolean = name.length in 1..400 && !layerDisqualifier.containsMatchIn(name)
+
+internal fun renderLayerGroups(output: String, target: ForegroundApp): List<List<String>> {
+    val pkg = Regex.escape(target.packageName)
+    val full = Regex.escape(target.activity)
+    val short = target.activity.takeIf { it.startsWith(target.packageName + ".") }
+        ?.removePrefix(target.packageName)?.let(Regex::escape)
+    val component = Regex("""(?:^|[\s\[])$pkg/(?:$full${short?.let { "|$it" }.orEmpty()})(?:$|[\s\]#(])""")
+    val names = output.lineSequence().map(::seriaLayerName)
+        .filter { isRenderLayer(it) && layerBelongsTo(it, target.packageName) }.distinct().take(40).toList()
+    val exact = names.filter { component.containsMatchIn(it) }
+    // Vendor SurfaceView names can identify the package without an activity. Keep those even when
+    // the focused activity's own window is listed, while excluding named sibling activities.
+    val generic = names.filter { isNativeLayer(it) && !it.contains(target.packageName + "/") }
+    val candidates = if (exact.isNotEmpty()) (exact + generic).distinct()
+        else names.filter { isNativeLayer(it) || it.startsWith(target.packageName) }
+    return candidates.groupBy { name ->
+        when {
+            isNativeLayer(name) && name.contains("BLAST", ignoreCase = true) -> 0
+            isNativeLayer(name) -> 1
+            name.startsWith(target.packageName + "/") || component.containsMatchIn(name) -> 2
+            else -> 3
+        }
+    }.toSortedMap().filterKeys { it < 3 }.values.toList()
+}
+
+/** HWUI is a fallback only for attributable windows with actual display-present timestamps. */
+internal fun uiPresentTimes(output: String, target: ForegroundApp, nowNs: Long): List<Long> {
+    var ownedWindow = false
+    var index = -1
+    val windows = linkedMapOf<String, MutableList<Long>>()
+    var window = ""
+    for (line in output.lineSequence()) {
+        when {
+            line.startsWith("Window:") -> {
+                window = line.substringAfter(':').trim()
+                ownedWindow = layerBelongsTo(window, target.packageName) && isRenderLayer(window)
+                index = -1
+            }
+            line.startsWith("Flags,") -> index = line.split(',').indexOf("DisplayPresentTime")
+            ownedWindow && index > 0 && line.startsWith("0,") -> {
+                val time = line.split(',').getOrNull(index)?.toLongOrNull() ?: continue
+                if (time > 0 && time in (nowNs - 15_000_000_000)..(nowNs + 100_000_000)) {
+                    windows.getOrPut(window) { mutableListOf() }.add(time)
+                }
+            }
+        }
+    }
+    return windows.values.filter { it.size >= 2 }.singleOrNull()?.distinct()?.sorted().orEmpty()
+}
+
+internal data class StutterEvent(val presentedAtMonotonicNs: Long, val frameMs: Float, val thresholdMs: Float)
+internal data class FrameStats(
+    val liveFps: Double? = null,
+    val avgFps: Double? = null,
+    val maxFps: Double? = null,
+    val minFps: Double? = null,
+    val lowFps: Double? = null,
+    val liveMs: Float? = null,
+    val avgMs: Double? = null,
+    val stutters: Long? = null,
+)
+internal data class FrameBatch(val intervalsMs: List<Float>, val stutters: List<StutterEvent>, val gap: Boolean,
+                              val countWindowNs: Long? = null, val timestampsNs: List<Long> = emptyList(), val elapsedOffsetNs: Long? = null)
+internal data class FramePulse(
+    val target: ForegroundApp? = null,
+    val name: String? = null,
+    val layer: String? = null,
+    val source: String? = null,
+    val stats: FrameStats = FrameStats(),
+    val batch: FrameBatch = FrameBatch(emptyList(), emptyList(), false),
+    val reason: String = "等待监测",
+)
+
+internal class FrameAccumulator {
+    private val recent = ArrayDeque<Float>()
+    private val window = ArrayDeque<Float>()
+    private val windowTimes = ArrayDeque<Long>()
+    private val events = ArrayDeque<StutterEvent>()
+    private var closedLoop = false
+    private var last = 0L
+    private var count = 0L
+    private var sum = 0.0
+    private var stutterCount = 0L
+    private var maxFps: Double? = null
+    private var minFps: Double? = null
+    private var liveFps: Double? = null
+    private var liveMs: Float? = null
+    private var gap = false
+    private var softThreshold = 50f
+
+    fun seed(times: List<Long>) {
+        last = times.lastOrNull() ?: 0
+        closedLoop = false
+    }
+
+    fun disconnect() {
+        seed(emptyList())
+        clearWindow()
+        events.clear()
+        gap = true
+        liveFps = null
+        liveMs = null
+    }
+
+    fun add(times: List<Long>) {
+        if (times.isEmpty()) return
+        if (last == 0L) { seed(times); return }
+        // If no previous time survived in a full FrameTracker buffer, the missing intervals are unknown.
+        if (times.size >= 126 && times.first() > last) {
+            last = times.first()
+            closedLoop = false
+            clearWindow()
+            gap = true
+        }
+        for (now in times) {
+            if (now <= last) continue
+            val ms = (now - last) / 1_000_000f
+            last = now
+            if (ms !in .5f..2000f) {
+                clearWindow()
+                closedLoop = false
+                gap = true
+                continue
+            }
+            // The first new event after discovery establishes the start of an observed interval.
+            if (!closedLoop) { closedLoop = true; continue }
+            if (recent.size == MAX_INTERVALS) recent.removeFirst()
+            recent.addLast(ms)
+            if (window.size == MAX_BATCH) { window.removeFirst(); windowTimes.removeFirst(); gap = true }
+            windowTimes.addLast(now)
+            window.addLast(ms)
+            sum += ms
+            count++
+            if (ms >= softThreshold) {
+                stutterCount++
+                if (events.size == MAX_BATCH) events.removeFirst()
+                events.addLast(StutterEvent(now, ms, softThreshold))
+            }
+        }
+    }
+
+    fun addRing(times: List<Long>) {
+        if (last == 0L) {
+            seed(times)
+            return
+        }
+        val firstNew = times.indexOfFirst { it > last }
+        if (firstNew < 0) return
+        if (firstNew == 0 || times[firstNew - 1] != last) {
+            // A re-created or overwritten ring cannot establish the missing inter-frame interval.
+            gap = true
+            last = times[firstNew]
+            closedLoop = true
+        }
+        add(times)
+    }
+
+    fun addWindow(times: List<Long>) {
+        if (times.size < 2) return
+        last = times.first()
+        closedLoop = true
+        add(times)
+    }
+
+    fun tick(): Pair<FrameStats, FrameBatch> {
+        val intervals = window.toList()
+        val average = if (count > 0) sum / count else null
+        val fps = if (intervals.isNotEmpty()) 1000.0 * intervals.size / intervals.sumOf(Float::toDouble) else null
+        liveFps = fps
+        liveMs = intervals.lastOrNull()
+        if (fps != null) {
+            maxFps = maxOf(maxFps ?: fps, fps)
+            minFps = minOf(minFps ?: fps, fps)
+            val medianWindow = recent.takeLast(120).sorted()
+            softThreshold = max(50f, (medianWindow.getOrNull(medianWindow.size / 2) ?: 0f) * 2f)
+        }
+        val low = if (recent.size >= 100) {
+            val sorted = recent.toFloatArray().apply { sort() }
+            val n = ceil(sorted.size * .01).toInt()
+            var slowTime = 0.0
+            for (index in sorted.size - n until sorted.size) slowTime += sorted[index]
+            1000.0 * n / slowTime
+        } else null
+        val batch = FrameBatch(intervals, events.toList(), gap || fps == null, timestampsNs = windowTimes.toList())
+        clearWindow()
+        events.clear()
+        gap = false
+        return FrameStats(liveFps, average?.let { 1000.0 / it }, maxFps, minFps, low, liveMs, average,
+            stutterCount.takeIf { count > 0 }) to batch
+    }
+
+    private fun clearWindow() {
+        window.clear()
+        windowTimes.clear()
+    }
+
+    private companion object {
+        const val MAX_INTERVALS = 12000
+        const val MAX_BATCH = 512
+    }
+}
