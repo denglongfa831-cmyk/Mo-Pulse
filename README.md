@@ -1,10 +1,15 @@
 # MoPulse
 
+## ⬇️ 下载 APK
+
+**[点击下载 MoPulse 2.00（ARM64，约 5 MB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.00.apk)**
+
+
 [预测性返回专项说明与验收](docs/PREDICTIVE-BACK-r12.md)
 
 [液态玻璃移植、组件覆盖与测试](docs/STAGE6-GLASS.md)
 
-MoQiu 开发的 Android 显示管理和专业性能分析工具，原名 MONEX Pulse。正式版本号为 1.000，应用包名为 `com.moqiu.monex.pulse`，支持 Android 13/API 33 及以上。验收安装包为 ARM64。
+MoQiu 开发的 Android 显示管理和专业性能分析工具，原名 MONEX Pulse。正式版本号为 2.00，应用包名为 `com.moqiu.monex.pulse`，支持 Android 13/API 33 及以上。验收安装包为 ARM64。
 
 [第六阶段视觉与回归说明](docs/STAGE6.md)
 

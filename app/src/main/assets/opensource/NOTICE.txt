@@ -6,7 +6,7 @@ MeiLoX (62f94e5e031253463fce2adca6e3ed57f6dfad6f) was studied as an interaction 
 Glasmio · Apache-2.0
 NEORUAA、Kyant 及 Glasmio 贡献者 · 0.1.6 · 611819ef9d62a65ebe7cff01275d234a450bf958
 https://github.com/NEORUAA/Glasmio/tree/v0.1.6
-底栏折射、玻璃原生形变、顶部滚动渐进模糊、按钮、选择器、输入、偏好、菜单及面板。icons/ui AAR 仅过滤单独授权的 Apple 素材。
+底栏折射、玻璃原生形变、顶部滚动渐进模糊、按钮、选择器、输入、偏好、菜单及面板。icons/ui AAR 仅过滤单独授权的 Apple 素材。显示页基于 GlassControls.kt 的分段选择器改写手势与位置动画，保留原生镜片渲染。
 Glasmio-LICENSE.txt
 Glasmio-THIRD_PARTY_NOTICES.md
 io.github.neoruaa.glasmio:glasmio-core:0.1.6

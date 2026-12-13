@@ -83,7 +83,7 @@ internal fun DisplayGroupRow(
 @Composable
 internal fun DisplaySegmentedTrack(
     labels: List<String>, selected: Int?, enabled: Boolean,
-    available: (Int) -> Boolean = { true }, onSelect: (Int) -> Unit,
+    available: (Int) -> Boolean = { true }, directDrag: Boolean = false, onSelect: (Int) -> Unit,
 ) {
     if (labels.isEmpty()) return
     val density = LocalDensity.current
@@ -103,12 +103,18 @@ internal fun DisplaySegmentedTrack(
             }
         }
         Box(Modifier.horizontalScroll(scroll)) {
-            GlasmioSegmentedControl(
+            val height = maxOf(Rhythm.tap, with(density) { 20.sp.toDp() } + 18.dp)
+            if (directDrag) {
+                LiquidDisplaySegments(
+                    labels, selected, enabled, available, onSelect, Modifier.width(cell * items.size),
+                    height, scroll,
+                )
+            } else GlasmioSegmentedControl(
                 items = items, selected = selected,
                 onSelected = { index ->
                     if (canSubmitSegment(index, items.size, enabled, available)) onSelect(index)
                 },
-                modifier = Modifier.width(cell * items.size), height = maxOf(Rhythm.tap, with(density) { 20.sp.toDp() } + 18.dp),
+                modifier = Modifier.width(cell * items.size), height = height,
                 enabled = enabled, deferSelection = true,
             ) { index, active ->
                 Txt(labels[index], Type.Label, maxLines = 1,

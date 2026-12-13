@@ -72,7 +72,7 @@ internal fun DisplayPage(
             } else null
             SectionTitle("分辨率", if (draft.custom != null) "自定义" else selected?.label)
             DisplaySegmentedTrack(presets.map(SizePreset::label), presets.indexOf(selected).takeIf { it >= 0 },
-                enabled = base != null) {
+                enabled = base != null, directDrag = true) {
                 draft.preset = presets[it]
                 draft.custom = null
             }

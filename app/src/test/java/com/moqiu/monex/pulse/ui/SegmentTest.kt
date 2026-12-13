@@ -5,6 +5,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SegmentTest {
+    @Test fun releaseUsesNearestAvailableStop() {
+        assertTrue(nearestStop(1.49f, 4) { true } == 1)
+        assertTrue(nearestStop(1.51f, 4) { true } == 2)
+        assertTrue(nearestStop(2.1f, 4) { it != 2 } == 3)
+        assertTrue(nearestStop(2.9f, 4) { it == 0 } == 0)
+        assertTrue(nearestStop(0f, 4) { false } == null)
+    }
+
     @Test fun readOnlyRejectsEveryChoice() {
         repeat(5) { assertFalse(canSubmitSegment(it, 5, false) { true }) }
     }
