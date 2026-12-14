@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.moqiu.monex.pulse.permissions.*
+import rikka.shizuku.Shizuku
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 
@@ -33,6 +34,14 @@ internal fun AdbPanel() {
     var networkDenied by remember { mutableStateOf(false) }
     var starting by remember { mutableStateOf(false) }
     var attached by remember { mutableStateOf(true) }
+    var shizukuState by remember { mutableStateOf(shizukuStatus()) }
+    DisposableEffect(Unit) {
+        val listener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+            shizukuState = if (grantResult == 0) "已授权" else "已拒绝"
+        }
+        Shizuku.addRequestPermissionResultListener(listener)
+        onDispose { Shizuku.removeRequestPermissionResultListener(listener) }
+    }
     DisposableEffect(Unit) { onDispose { attached = false } }
     LifecycleResumeEffect(Unit) {
         allowed = context.canNotifyPair()
@@ -43,6 +52,7 @@ internal fun AdbPanel() {
     }
 
     fun openSettings(intent: Intent) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
         if (runCatching { context.startActivity(intent) }.isFailure) {
             hint = "请在系统设置中开启相关权限"
             runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
@@ -127,5 +137,22 @@ internal fun AdbPanel() {
                 }
             }
         }
+        Action("Shizuku 授权（$shizukuState）", Modifier.fillMaxWidth()) {
+            shizukuState = shizukuStatus()
+            when (shizukuState) {
+                "未运行" -> hint = "请先启动 Shizuku"
+                "已授权" -> Unit
+                else -> runCatching { Shizuku.requestPermission(0) }
+                    .onFailure { hint = "无法请求 Shizuku 授权" }
+            }
+        }
     }
 }
+
+private fun shizukuStatus(): String = runCatching {
+    when {
+        !Shizuku.pingBinder() -> "未运行"
+        Shizuku.checkSelfPermission() == 0 -> "已授权"
+        else -> "未授权"
+    }
+}.getOrDefault("未运行")
