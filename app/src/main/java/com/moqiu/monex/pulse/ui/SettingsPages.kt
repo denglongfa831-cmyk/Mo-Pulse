@@ -1,6 +1,9 @@
 package com.moqiu.monex.pulse.ui
 
 import android.app.StatusBarManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.drawable.Icon as SystemIcon
@@ -9,13 +12,11 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
@@ -138,36 +139,47 @@ private fun PreferenceRow(
 
 @Composable
 internal fun PermissionPage(mode: WorkMode, state: PermissionState, onMode: (WorkMode) -> Unit, manager: PermissionManager) {
-    if (mode == WorkMode.Adb) AdbPanel() else Panel {
-        StatusLine(Glyph.Shield, if (mode == WorkMode.Normal) "普通模式 · 只读" else mode.label, state.description(mode))
-        Divider()
-        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt("Root 授权状态", modifier = Modifier.weight(1f))
-            val status = when {
-                state.checking -> "验证中"
-                state.rootVerified -> "已授权"
-                else -> "未授权"
-            }
-            Caption(status, Modifier.padding(end = 9.dp))
-            val background = if (state.checking) palette.muted else if (state.rootVerified) palette.accent else dangerColor()
-            Box(Modifier.size(24.dp).clip(CircleShape).background(background)
-                .semantics { contentDescription = status }, contentAlignment = Alignment.Center) {
-                Icon(when {
-                    state.checking -> Glyph.More
-                    state.rootVerified -> Glyph.Check
-                    else -> Glyph.Close
-                }, Modifier.size(15.dp), palette.background)
-            }
-        }
-        if (!state.rootVerified) {
-            Action(if (state.checking) "正在验证" else "授权 Root", Modifier.fillMaxWidth(), prominent = true, enabled = !state.checking) {
-                if (mode != WorkMode.Root) onMode(WorkMode.Root)
-                manager.authorize(WorkMode.Root)
+    androidx.compose.animation.AnimatedContent(mode, label = "工作模式") { current ->
+        when (current) {
+            WorkMode.Adb -> AdbPanel()
+            WorkMode.Normal -> Panel { StatusLine(Glyph.Device, current.label, "查看基础设备信息") }
+            WorkMode.Root -> Panel {
+                StatusLine(Glyph.Shield, current.label, state.rootMessage)
+                if (!state.rootVerified) {
+                    Action(if (state.checking) "正在验证" else "授权 Root", Modifier.fillMaxWidth(),
+                        prominent = true, enabled = !state.checking) { manager.authorize(WorkMode.Root) }
+                }
             }
         }
     }
-    SectionTitle("切换工作模式")
-    ModeOptions(mode, onMode)
+    Txt("切换工作模式", Type.Label, Modifier.padding(start = 4.dp), palette.muted)
+    DisplayCard {
+        WorkMode.entries.forEachIndexed { index, option ->
+            val chosen = option == mode
+            val tint by animateColorAsState(if (chosen) palette.accent else palette.muted, motion(), label = "模式图标")
+            val glyph = when (option) {
+                WorkMode.Root -> Glyph.Shield
+                WorkMode.Adb -> Glyph.Code
+                WorkMode.Normal -> Glyph.Device
+            }
+            val detail = when (option) {
+                WorkMode.Root -> "依靠 Root 权限来运行"
+                WorkMode.Adb -> "依靠 ADB 权限来运行"
+                WorkMode.Normal -> "查看基础设备信息"
+            }
+            GlasmioListRow(
+                modifier = Modifier.semantics { this.selected = chosen },
+                leading = { Icon(glyph, Modifier.padding(end = 4.dp).size(21.dp), tint) },
+                titleContent = { Txt(option.label, Type.Body, color = if (chosen) tint else palette.ink) },
+                subtitleContent = { Caption(detail) },
+                trailing = {
+                    AnimatedVisibility(chosen) { Icon(Glyph.Check, Modifier.size(19.dp), palette.accent) }
+                },
+                showTopSeparator = index > 0,
+                onClick = { if (!chosen) onMode(option) },
+            )
+        }
+    }
 }
 
 @Composable

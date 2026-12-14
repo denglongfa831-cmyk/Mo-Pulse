@@ -18,7 +18,7 @@ data class PermissionState(
     val rootVerified: Boolean = false,
     val rootMessage: String = "尚未验证 Root",
     val adbVerified: Boolean = false,
-    val adbMessage: String = "等待连接",
+    val adbMessage: String = "未连接",
     val checking: Boolean = false,
 ) {
     fun description(mode: WorkMode) = when (mode) {

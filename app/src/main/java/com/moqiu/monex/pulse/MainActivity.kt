@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         permissions.onResume(preferences.state.value.mode)
+        if (preferences.state.value.mode == WorkMode.Adb) com.moqiu.monex.pulse.permissions.AdbSession.reconnect(this)
         DisplaySession.get(this).rates.refresh()
         refreshAccess()
         if (!restorationChecked && preferences.state.value.mode == WorkMode.Root) {

@@ -39,7 +39,7 @@ private class Client : AbsAdbConnectionManager() {
 }
 
 internal data class Link(val verified: Boolean = false, val busy: Boolean = false,
-    val text: String = "请开启无线调试并配对，已配对可直接连接")
+    val text: String = "未连接")
 
 internal object AdbCommands : Backend {
     val link = MutableStateFlow(Link())
@@ -53,7 +53,7 @@ internal object AdbCommands : Backend {
         return try { future.get(seconds, TimeUnit.SECONDS) } finally { future.cancel(true) }
     }
 
-    @Synchronized fun disconnect(reason: String = "已断开，可使用当前连接端口重连") {
+    @Synchronized fun disconnect(reason: String = "连接已断开") {
         generation++
         val old = client
         client = null
@@ -61,56 +61,44 @@ internal object AdbCommands : Backend {
         if (old != null) scope.launch { runCatching { old.disconnect() } }
     }
 
-    @Synchronized fun start(pairPort: Int?, code: String?, port: Int?, finished: () -> Unit = {}) {
-        if (link.value.busy || (code == null && port == null) ||
-            (code != null && (!code.matches(Regex("[0-9]{6}")) || pairPort == null)) ||
-            listOfNotNull(pairPort, port).any { it !in 1024..65535 } ||
-            (port != null && port == pairPort)) {
-            finished()
-            return
-        }
-        disconnect()
-        val ticket = generation
-        link.value = Link(busy = true, text = if (code == null) "正在验证 ADB" else "正在配对")
-        scope.launch {
-            var paired = false
-            var next: Client? = null
-            try {
+    // Pairing and connecting are separate operations. Only a verified connection is published.
+    suspend fun attempt(port: Int, code: String? = null): Boolean {
+        require(port in 1024..65535 && (code == null || validPairCode(code)))
+        val ticket = synchronized(this) { ++generation }
+        var next: Client? = null
+        try {
+            val candidate = withContext(Dispatchers.IO) {
                 check(org.conscrypt.Conscrypt.isAvailable())
                 val c = Client()
                 next = c
                 if (code != null) {
-                    check(bounded(8) { c.pair(LOCAL, requireNotNull(pairPort), code) })
-                    paired = true
-                }
-                if (port != null) {
+                    check(bounded(8) { c.pair(LOCAL, port, code) })
+                } else {
                     check(bounded(10) { c.connect(LOCAL, port) })
+                    ensureActive()
                     check(identity(c))
                 }
-                synchronized(this@AdbCommands) {
-                    if (ticket == generation) {
-                        if (port == null) link.value = Link(text = "已配对，请输入无线调试主页的连接端口")
-                        else {
-                            client = c
-                            link.value = Link(true, text = "ADB 已验证 · Shell UID 2000")
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                synchronized(this@AdbCommands) {
-                    if (ticket == generation) disconnect(if (code != null && !paired)
-                        "配对失败或超时，请重新打开配对码窗口并核对端口"
-                    else "未验证 UID 2000，请开启无线调试、更新连接端口或重新配对")
-                }
-            } catch (_: LinkageError) {
-                synchronized(this@AdbCommands) {
-                    if (ticket == generation) disconnect("设备无法加载配对库")
-                }
-            } finally {
-                finished()
-                if (client !== next) runCatching { next?.disconnect() }
+                c
             }
-            next?.let(::heartbeat)
+            synchronized(this) {
+                if (ticket != generation) return false
+                if (code == null) {
+                    client = candidate
+                    link.value = Link(true, text = "已连接")
+                    heartbeat(candidate)
+                }
+            }
+            return true
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            return false
+        } catch (_: LinkageError) {
+            return false
+        } finally {
+            next?.takeUnless { it === client }?.let { unused ->
+                scope.launch { runCatching { unused.disconnect() } }
+            }
         }
     }
 
@@ -124,7 +112,7 @@ internal object AdbCommands : Backend {
     }
 
     @Synchronized private fun lost(c: Client) {
-        if (client === c) disconnect("ADB 连接中断，请开启无线调试并重新连接")
+        if (client === c) disconnect("连接已断开")
     }
     private fun identity(c: Client) = raw(c, ReadCommand.Identity.arguments.toList(), 80).let {
         it.isShellIdentity()

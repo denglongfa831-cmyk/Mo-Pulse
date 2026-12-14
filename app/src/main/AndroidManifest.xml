@@ -28,7 +28,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <receiver android:name=".permissions.PairReply" android:exported="false" />
+        <service android:name=".permissions.PairService" android:exported="false"
+            android:foregroundServiceType="shortService" android:stopWithTask="true" />
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.reports"
             android:exported="false"

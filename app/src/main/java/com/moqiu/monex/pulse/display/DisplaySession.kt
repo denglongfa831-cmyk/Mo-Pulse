@@ -33,14 +33,20 @@ internal class DisplaySession private constructor(context: Context) {
 
     init {
         scope.launch {
+            combine(preferences.state, com.moqiu.monex.pulse.permissions.AdbCommands.link) { prefs, link ->
+                prefs.mode to link.verified
+            }.distinctUntilChanged().collect { (mode, verified) ->
+                if (mode == WorkMode.Adb && !verified) com.moqiu.monex.pulse.permissions.AdbSession.reconnect(context)
+            }
+        }
+        scope.launch {
             var last = preferences.state.value.mode
             preferences.state.map { it.mode }.distinctUntilChanged().collect { mode ->
                 if (last != mode) {
                     MonitorRuntime.requestStop(context)
                     if (last == WorkMode.Root) permissions.leaveRoot()
                     if (last == WorkMode.Adb) {
-                        com.moqiu.monex.pulse.permissions.AdbCommands.disconnect()
-                        com.moqiu.monex.pulse.permissions.PairReply.cancel(context)
+                        com.moqiu.monex.pulse.permissions.AdbSession.cancel(context)
                     }
                     last = mode
                 }

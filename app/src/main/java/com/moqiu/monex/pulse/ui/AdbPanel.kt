@@ -1,100 +1,131 @@
 package com.moqiu.monex.pulse.ui
 
+import android.Manifest
 import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ResultReceiver
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.moqiu.monex.pulse.permissions.*
+import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.ui.GlasmioButton
 
 @Composable
 internal fun AdbPanel() {
     val context = LocalContext.current
     val link by AdbCommands.link.collectAsState()
-    val found by LocalDiscovery.ports.collectAsState()
-    var pairing by remember { mutableStateOf(false) }
-    var manualPair by remember { mutableStateOf("") }
-    var manualPort by remember { mutableStateOf("") }
-    val pair = if (manualPair.isEmpty()) found.pair else manualPair.toIntOrNull()
-    val port = if (manualPort.isEmpty()) found.connect else manualPort.toIntOrNull()
-    val distinct = pair == null || pair != port
+    var allowed by remember { mutableStateOf(context.canNotifyPair()) }
     var hint by remember { mutableStateOf("") }
-    var requestNotice by remember { mutableStateOf(false) }
-    fun requiresNetwork() = android.os.Build.VERSION.SDK_INT >= 37 &&
-        context.checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != 0
-    fun notifyPair() {
-        LocalDiscovery.scan(context)
-        PairReply.show(context, manualPair.toIntOrNull(), manualPort.toIntOrNull())
-        hint = "请在两分钟内打开系统配对窗口，从通知回复。若未发现端口，请分屏手动配对。"
+    var notificationDenied by remember { mutableStateOf(false) }
+    var networkDenied by remember { mutableStateOf(false) }
+    var starting by remember { mutableStateOf(false) }
+    var attached by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) { onDispose { attached = false } }
+    LifecycleResumeEffect(Unit) {
+        allowed = context.canNotifyPair()
+        if (allowed) notificationDenied = false
+        if (context.canDiscover()) networkDenied = false
+        if (allowed && !networkDenied) hint = ""
+        onPauseOrDispose { }
     }
-    val notice = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) notifyPair() else hint = "未允许通知，仍可使用分屏配对"
+
+    fun openSettings(intent: Intent) {
+        if (runCatching { context.startActivity(intent) }.isFailure) {
+            hint = "请在系统设置中开启相关权限"
+            runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        }
     }
-    val network = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-        if (!allowed) hint = "未允许本地网络发现，请分屏手动填写端口"
-        else if (requestNotice) notice.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-        else LocalDiscovery.scan(context)
-        requestNotice = false
+
+    fun startPairing() {
+        starting = true
+        hint = ""
+        val ready = object : ResultReceiver(Handler(Looper.getMainLooper())) {
+            override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+                starting = false
+                if (resultCode == 1 && attached) {
+                    openSettings(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                } else if (resultCode != 1) hint = "无法启动配对，请检查通知权限"
+            }
+        }
+        runCatching {
+            context.startForegroundService(Intent(context, PairService::class.java)
+                .setAction(PairService.START).putExtra("ready", ready))
+        }.onFailure {
+            starting = false
+            hint = "无法启动配对，请重试"
+        }
     }
-    LaunchedEffect(Unit) {
-        if (!link.verified && !requiresNetwork()) LocalDiscovery.scan(context)
+
+    val notices = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        allowed = context.canNotifyPair()
+        notificationDenied = !allowed
+        if (!allowed) hint = "请在系统设置中允许通知"
+    }
+    val network = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        networkDenied = !it
+        if (it) startPairing() else hint = "请允许本地网络访问"
     }
     Panel {
-        StatusLine(Glyph.Shield, "ADB 模式", link.text)
-        if (link.verified || link.busy) {
-            Action(if (link.busy) "取消" else "断开连接", Modifier.fillMaxWidth()) {
-                PairReply.cancel(context)
-                AdbCommands.disconnect()
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(Glyph.Code, Modifier.size(23.dp), palette.accent)
+            Txt("ADB 模式", Type.Body, Modifier.weight(1f))
+            AnimatedContent(link.text, label = "ADB 连接状态") { status ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (status == "已连接") Icon(Glyph.Check, Modifier.size(17.dp), palette.accent)
+                    Txt(status, Type.Label, color = when (status) {
+                        "配对失败" -> dangerColor()
+                        "未连接", "连接已断开" -> palette.muted
+                        else -> palette.accent
+                    })
+                }
             }
-        } else {
-            Caption("连接 Wi-Fi，在开发者选项中打开无线调试。首次使用请选择「使用配对码配对设备」。重启后请重新检查连接端口。")
-            Action("打开开发者选项", Modifier.fillMaxWidth()) {
-                runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
-                    .onFailure { hint = "请手动打开系统设置中的开发者选项" }
-            }
-            Action("发现本机端口", Modifier.fillMaxWidth()) {
-                manualPair = ""
-                manualPort = ""
-                if (requiresNetwork()) network.launch("android.permission.ACCESS_LOCAL_NETWORK")
-                else LocalDiscovery.scan(context)
-            }
-            Caption("连接端口 · 无线调试主页 IP 地址冒号后的数字")
-            ReportField(manualPort, found.connect?.let { "已发现 $it" } ?: "手动输入连接端口") {
-                if (it.matches(Regex("[0-9]{0,5}"))) manualPort = it
-            }
-            Action("连接已配对设备", Modifier.fillMaxWidth(), enabled = port != null && port in 1024..65535 && distinct,
-                prominent = true) {
-                PairReply.cancel(context)
-                AdbCommands.start(null, null, port)
-            }
-            Action("配对或重新配对", Modifier.fillMaxWidth()) { pairing = true }
-            Action("通知栏输入配对码", Modifier.fillMaxWidth()) {
-                if (requiresNetwork() && manualPair.isBlank()) {
-                    requestNotice = true
-                    network.launch("android.permission.ACCESS_LOCAL_NETWORK")
-                } else notice.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-            }
-            if (hint.isNotEmpty()) Caption(hint)
-            if (!distinct) Caption("请分别填写配对端口和连接端口")
         }
-    }
-    if (pairing) DisplayModal("无线调试配对", onDismiss = { pairing = false }) { close ->
-        var code by remember { mutableStateOf("") }
-        Caption("分屏保持系统配对窗口开启，输入该窗口中的临时端口和六位配对码。")
-        ReportField(manualPair, found.pair?.let { "已发现配对端口 $it" } ?: "配对端口") {
-            if (it.matches(Regex("[0-9]{0,5}"))) manualPair = it
-        }
-        ReportField(code, "六位配对码") { if (it.matches(Regex("[0-9]{0,6}"))) code = it }
-        if (!distinct) Caption("配对端口与连接端口不能相同")
-        Action("配对", Modifier.fillMaxWidth(), enabled = distinct && code.length == 6 &&
-            pair != null && pair in 1024..65535 && (port == null || port in 1024..65535), prominent = true) {
-            PairReply.cancel(context)
-            AdbCommands.start(pair, code, port)
-            code = ""
-            close()
+        AnimatedVisibility(visible = !link.verified) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlasmioButton(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = Rhythm.tap),
+                    enabled = !allowed, emphasis = GlassEmphasis.Regular, sampleBackdrop = true,
+                    onClick = {
+                        when {
+                            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != 0 && !notificationDenied ->
+                                notices.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            else -> openSettings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                        }
+                    },
+                ) {
+                    Icon(if (allowed) Glyph.Check else Glyph.Bell, Modifier.size(17.dp), palette.link)
+                    Spacer(Modifier.width(7.dp))
+                    Txt(if (allowed) "通知权限已允许" else "允许通知权限", Type.Label,
+                        color = if (allowed) palette.muted else palette.ink)
+                }
+                Action("打开开发者选项", Modifier.fillMaxWidth(), prominent = true, enabled = allowed && !starting) {
+                    when {
+                        context.canDiscover() -> startPairing()
+                        networkDenied -> openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${context.packageName}")))
+                        else -> network.launch("android.permission.ACCESS_LOCAL_NETWORK")
+                    }
+                }
+                Column(Modifier.padding(horizontal = 4.dp)) {
+                    Caption(hint.ifEmpty { "请连接 Wi-Fi，并开启无线调试" })
+                    if (hint.isEmpty()) Caption("在通知栏输入六位配对码")
+                }
+            }
         }
     }
 }

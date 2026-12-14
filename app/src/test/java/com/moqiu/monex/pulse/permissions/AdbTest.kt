@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AdbTest {
+    @Test fun notificationCodePreservesLeadingZeroes() {
+        assertTrue(validPairCode("001234"))
+        for (code in listOf("", "12345", "1234567", "１２３４５６", "+12345", "123 45"))
+            assertFalse(validPairCode(code))
+    }
+
+    @Test fun discoverySeparatesTemporaryAndConnectionPorts() {
+        val initial = Ports(pair = 40123)
+        assertEquals(40123, initial.pairingPort)
+        assertNull(initial.connectionPort())
+        val both = initial.copy(connect = 41234)
+        assertEquals(41234, both.connectionPort())
+        assertNull(both.copy(connect = 40123).pairingPort)
+        assertNull(both.copy(connect = 40123).connectionPort())
+        assertNull(Ports(connect = 40123).connectionPort(lastPair = 40123))
+        assertEquals(42555, Ports(connect = 42555).connectionPort(lastPair = 40123))
+        assertNull(Ports(pair = 1).pairingPort)
+        assertNull(Ports(connect = 65536).connectionPort())
+    }
+
     @Test fun identitiesAreNotInterchangeable() {
         assertTrue(CommandResult(0, "2000\n").isShellIdentity())
         for (out in listOf("0", "", "20000", "warning\n2000", "uid=2000"))
