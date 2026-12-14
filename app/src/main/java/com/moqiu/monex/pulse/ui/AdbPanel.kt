@@ -38,6 +38,7 @@ internal fun AdbPanel() {
     DisposableEffect(Unit) {
         val listener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
             shizukuState = if (grantResult == 0) "已授权" else "已拒绝"
+            AdbCommands.refreshShizuku()
         }
         Shizuku.addRequestPermissionResultListener(listener)
         onDispose { Shizuku.removeRequestPermissionResultListener(listener) }
@@ -45,6 +46,8 @@ internal fun AdbPanel() {
     DisposableEffect(Unit) { onDispose { attached = false } }
     LifecycleResumeEffect(Unit) {
         allowed = context.canNotifyPair()
+        AdbCommands.refreshShizuku()
+        shizukuState = shizukuStatus()
         if (allowed) notificationDenied = false
         if (context.canDiscover()) networkDenied = false
         if (allowed && !networkDenied) hint = ""

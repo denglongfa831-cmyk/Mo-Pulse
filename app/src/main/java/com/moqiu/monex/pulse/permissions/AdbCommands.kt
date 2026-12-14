@@ -12,6 +12,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import rikka.shizuku.Shizuku
 
 private const val LOCAL = "127.0.0.1"
 private const val KEY = "mopulse.adb.identity.v1"
@@ -53,11 +54,44 @@ internal object AdbCommands : Backend {
         return try { future.get(seconds, TimeUnit.SECONDS) } finally { future.cancel(true) }
     }
 
+    fun shizukuReady(): Boolean = runCatching {
+        Shizuku.pingBinder() && Shizuku.checkSelfPermission() == 0
+    }.getOrDefault(false)
+
+    fun refreshShizuku() {
+        if (client == null && shizukuReady()) {
+            val uid = shizukuRun(listOf("/system/bin/id", "-u"), 80)
+            if (uid.output.trim() == "2000" || uid.output.trim() == "0") {
+                link.value = Link(true, text = "已连接")
+                return
+            }
+        }
+        if (client == null && link.value.verified && !shizukuReady()) {
+            link.value = Link(text = "未连接")
+        }
+    }
+
+    private fun shizukuRun(args: List<String>, limit: Int): CommandResult {
+        if (!shizukuReady()) return CommandResult.failure("Shizuku 未授权")
+        return try {
+            val command = args.joinToString(" ", transform = DisplayGuardTransport::quote)
+            val method = Shizuku::class.java.getDeclaredMethod("newProcess",
+                Array<String>::class.java, Array<String>::class.java, String::class.java)
+                .apply { isAccessible = true }
+            val process = method.invoke(null, arrayOf("/system/bin/sh", "-c", "$command 2>&1"), null, null) as Process
+            val output = process.inputStream.bufferedReader().use { it.readText() }.take(limit)
+            val code = process.waitFor()
+            CommandResult(code, output.trim(), if (code == 0) null else output.trim().take(240).ifEmpty { "Shizuku 退出码 $code" })
+        } catch (_: Exception) {
+            CommandResult.failure("Shizuku 命令失败")
+        }
+    }
+
     @Synchronized fun disconnect(reason: String = "连接已断开") {
         generation++
         val old = client
         client = null
-        link.value = Link(text = reason)
+        link.value = if (shizukuReady()) Link(true, text = "已连接") else Link(text = reason)
         if (old != null) scope.launch { runCatching { old.disconnect() } }
     }
 
@@ -151,7 +185,8 @@ internal object AdbCommands : Backend {
     }
 
     private fun run(args: List<String>, limit: Int = 4096, c: Client? = client, trace: Boolean = false): CommandResult {
-        if (c == null || c !== client) return CommandResult.failure("ADB 未连接")
+        if (c == null) return shizukuRun(args, limit)
+        if (c !== client) return CommandResult.failure("ADB 未连接")
         return try {
             val result = raw(c, args, limit, trace)
             if (client === c) result else CommandResult.failure("ADB 会话已变更")
@@ -184,7 +219,18 @@ internal object AdbCommands : Backend {
     }
 
     override fun openMonitor(report: (String) -> Unit): MonitorSession? {
-        val c = client ?: return null
+        val c = client ?: run {
+            if (!shizukuReady()) return null
+            return object : MonitorSession {
+                private var closed = false
+                override fun isAlive() = !closed && shizukuReady()
+                override fun close() { closed = true }
+                override fun read(operation: MonitorRead, value: String): CommandResult {
+                    val args = operation.arguments(value) ?: return CommandResult.failure("无效监测参数")
+                    return shizukuRun(args, if (operation == MonitorRead.Trace) MAX_TRACE_BYTES * 2 else 200000)
+                }
+            }
+        }
         if (!runCatching { identity(c) }.getOrDefault(false)) { lost(c); return null }
         return object : MonitorSession {
             private var closed = false
