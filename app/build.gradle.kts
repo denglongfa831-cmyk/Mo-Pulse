@@ -12,8 +12,8 @@ android {
         applicationId = "com.moqiu.monex.pulse"
         minSdk = 33
         targetSdk = 37
-        versionCode = 205
-        versionName = "2.0.5"
+        versionCode = 206
+        versionName = "2.0.6"
     }
 
     buildFeatures {
@@ -31,6 +31,18 @@ android {
 
     packaging.resources.merges += setOf("META-INF/LICENSE*", "META-INF/NOTICE*")
 
+    signingConfigs {
+        create("mopulse") {
+            val ks = providers.gradleProperty("mopulseKeystore").orNull
+            if (ks != null) {
+                storeFile = file(ks)
+                storePassword = providers.gradleProperty("mopulseStorePassword").orNull
+                keyAlias = "mopulse"
+                keyPassword = providers.gradleProperty("mopulseStorePassword").orNull
+            }
+        }
+    }
+
     buildTypes {
         val release by getting {
             isMinifyEnabled = true
@@ -39,7 +51,7 @@ android {
         }
         create("acceptance") {
             initWith(release)
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (providers.gradleProperty("mopulseKeystore").isPresent) signingConfigs.getByName("mopulse") else signingConfigs.getByName("debug")
             matchingFallbacks += "release"
         }
     }

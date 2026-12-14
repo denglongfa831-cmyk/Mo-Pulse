@@ -10,6 +10,7 @@ token=$2
 uid=$(id -u)
 case "${MP_ADB:-0}:$uid" in
     1:2000) base=/data/local/tmp/mopulse-display-shell ;;
+    1:0) base=/data/system/monex-pulse-display ;;
     0:0) base=/data/system/monex-pulse-display ;;
     *) echo '特权 UID 不可用'; exit 1 ;;
 esac

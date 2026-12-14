@@ -14,6 +14,33 @@ put() {
 low=$(get min_refresh_rate) && high=$(get peak_refresh_rate) && valid "$low" && valid "$high" || exit 3
 # Check the shell grant without test writes. OEMs can still reject individual keys.
 [ "$uid" = 0 ] || dumpsys -t 2 package com.android.shell | grep -Eq 'android.permission.WRITE_(SECURE_)?SETTINGS: granted=true' || exit 4
+
+modes() {
+    dumpsys SurfaceFlinger | awk '
+    {
+        is_active = ($0 ~ /activeMode=/)
+        n = split($0, segs, "[{]")
+        for (i = 1; i <= n; i++) {
+            seg = segs[i]
+            if (seg !~ /^id=[0-9]+,/ || seg !~ /resolution=[0-9]+x[0-9]+/ ||
+                seg !~ /(vsyncRate|refreshRate)=[0-9.]+ Hz/) continue
+            id = seg; sub(/^id=/,"",id); sub(/,.*/,"",id)
+            res = seg; sub(/^.*resolution=/,"",res); sub(/[^0-9x].*/,"",res)
+            hz = seg; sub(/^.*(vsyncRate|refreshRate)=/,"",hz); sub(/ Hz.*/,"",hz)
+            key = id ":" res ":" hz
+            if (is_active && !active_done) { print "A", id, res, hz; active_done = 1 }
+            if (!(key in seen)) { seen[key] = 1; print "M", id, res, hz }
+        }
+    }'
+}
+switch_physical() {
+    table=$(modes)
+    active_res=$(printf '%s\n' "$table" | awk '$1=="A" {print $3; exit}')
+    mode_id=$(printf '%s\n' "$table" | awk -v res="$active_res" -v hz="$1" \
+        '$1=="M" && $3==res && ($4+0-hz<0.5) && (hz-$4<0.5) {print $2; exit}')
+    case "$mode_id" in ''|*[!0-9]*) return 1 ;; esac
+    service call SurfaceFlinger 1035 i32 "$mode_id" >/dev/null
+}
 case "$1" in
 read)
     printf 'policy|%s|%s\n' "$low" "$high"
@@ -37,6 +64,13 @@ write)
         exit 7
     fi
     [ "$(get min_refresh_rate)" = "$4" ] && [ "$(get peak_refresh_rate)" = "$5" ] || exit 8
+    if [ "$uid" = 0 ] && [ "$5" != null ]; then
+        # Root-uid Shizuku: full verified recipe, physical mode switch last.
+        settings --user 0 put secure min_refresh_rate "$4" >/dev/null
+        settings --user 0 put secure peak_refresh_rate "$5" >/dev/null
+        settings --user 0 put system user_refresh_rate "$5" >/dev/null
+        switch_physical "$5" || exit 9
+    fi
     echo verified
     ;;
 *) exit 1 ;;
