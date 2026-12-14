@@ -3,7 +3,7 @@
 PATH=/system/bin
 export PATH
 set -f
-[ "$(id -u)" = 2000 ] && [ "$(am get-current-user)" = 0 ] || exit 2
+uid=$(id -u); { [ "$uid" = 2000 ] || [ "$uid" = 0 ]; } && [ "$(am get-current-user)" = 0 ] || exit 2
 valid() { printf '%s\n' "$1" | grep -Eq '^(null|[0-9]{1,4}(\.[0-9]{1,6})?)$'; }
 get() { settings --user 0 get system "$1"; }
 put() {
@@ -13,7 +13,7 @@ put() {
 }
 low=$(get min_refresh_rate) && high=$(get peak_refresh_rate) && valid "$low" && valid "$high" || exit 3
 # Check the shell grant without test writes. OEMs can still reject individual keys.
-dumpsys -t 2 package com.android.shell | grep -Eq 'android.permission.WRITE_(SECURE_)?SETTINGS: granted=true' || exit 4
+[ "$uid" = 0 ] || dumpsys -t 2 package com.android.shell | grep -Eq 'android.permission.WRITE_(SECURE_)?SETTINGS: granted=true' || exit 4
 case "$1" in
 read)
     printf 'policy|%s|%s\n' "$low" "$high"
