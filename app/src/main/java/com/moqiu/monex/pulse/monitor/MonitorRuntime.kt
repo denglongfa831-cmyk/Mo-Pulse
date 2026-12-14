@@ -5,7 +5,7 @@ import android.content.Intent
 import android.os.SystemClock
 import android.provider.Settings
 import com.moqiu.monex.pulse.domain.PerformanceMonitor
-import com.moqiu.monex.pulse.permissions.WorkMode
+import com.moqiu.monex.pulse.permissions.*
 import com.moqiu.monex.pulse.permissions.ProfessionalAccess
 import com.moqiu.monex.pulse.preferences.PulsePreferences
 import kotlinx.coroutines.channels.BufferOverflow
@@ -98,7 +98,7 @@ internal object MonitorRuntime : PerformanceMonitor {
     }
 
     fun requestStart(context: Context, record: Boolean = false, fromGame: Boolean = false, quick: Boolean = false): Boolean {
-        if (PulsePreferences(context).state.value.mode != WorkMode.Root) return false
+        if (PulsePreferences(context).state.value.mode.admitsMonitor().not()) return false
         val required = ProfessionalAccess.read(context)
         if (!required.systemReady || !required.confirmed) {
             mutable.value = state.value.copy(message = "请完成专业模式配置")

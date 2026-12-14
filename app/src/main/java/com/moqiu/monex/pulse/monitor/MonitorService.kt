@@ -17,13 +17,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.collectLatest
 import com.moqiu.monex.pulse.R
 import com.moqiu.monex.pulse.device.defaultPanelRate
-import com.moqiu.monex.pulse.permissions.RootCommands
 import com.moqiu.monex.pulse.permissions.MonitorRead
 import com.moqiu.monex.pulse.permissions.CommandResult
 import java.util.concurrent.atomic.AtomicReference
 import com.moqiu.monex.pulse.permissions.ProfessionalAccess
 import com.moqiu.monex.pulse.permissions.MONITOR_CHANNEL
-import com.moqiu.monex.pulse.permissions.WorkMode
+import com.moqiu.monex.pulse.permissions.*
 import com.moqiu.monex.pulse.preferences.PulsePreferences
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +39,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MonitorService : Service() {
+    private val mode by lazy { PulsePreferences(this).state.value.mode }
+    private val backend get() = requireNotNull(mode.backend())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var preferences: OverlayPreferences
     private var batteries: BatteryPowerSampler? = null
@@ -186,7 +187,7 @@ class MonitorService : Service() {
         }
         // Service PendingIntents do not collapse every vendor's shade. Never launch a trampoline.
         if (fromShade) scope.launch {
-            val result = RootCommands.collapseShade()
+            val result = backend.collapseShade()
             if (!result.success) MonitorDiagnostics.event("quick/shade", "系统未允许收起通知栏")
         }
         quick.show()
@@ -202,18 +203,18 @@ class MonitorService : Service() {
     }
 
     private fun verifyAndBegin() {
-        if (PulsePreferences(this).state.value.mode != WorkMode.Root) {
-            failAndStop("当前不是 Root 模式，未开启监测")
+        if (PulsePreferences(this).state.value.mode.admitsMonitor().not()) {
+            failAndStop("未验证特权连接，未开启监测")
             return
         }
         if (!requiredAccess()) return
         MonitorRuntime.set(MonitorState(initializing = true))
         scope.launch(Dispatchers.IO) {
-            MonitorDiagnostics.event("service/session", "开始新的 Root 监测会话")
-            val session = RootCommands.openMonitor { MonitorDiagnostics.event("root/open", it) }
+            MonitorDiagnostics.event("service/session", "开始新的 ${mode.label} 监测会话")
+            val session = backend.openMonitor { MonitorDiagnostics.event("session/open", it) }
             if (session == null) {
                 MonitorDiagnostics.checkpoint(this@MonitorService)
-                withContext(Dispatchers.Main.immediate) { failAndStop("无法建立已授权的 Root 连接，监测已停止") }
+                withContext(Dispatchers.Main.immediate) { failAndStop("无法建立已授权的 ${mode.label} 连接，监测已停止") }
                 return@launch
             }
             val active = withContext(Dispatchers.Main.immediate) {
@@ -242,7 +243,7 @@ class MonitorService : Service() {
 
     private fun requiredAccess(): Boolean {
         val checks = ProfessionalAccess.read(this)
-        if (checks.confirmed && checks.systemReady && PulsePreferences(this).state.value.mode == WorkMode.Root) return true
+        if (checks.confirmed && checks.systemReady && mode.admitsMonitor() && PulsePreferences(this).state.value.mode == mode) return true
         val problem = checks.missing().joinToString("、").ifEmpty { "专业模式确认" }
         failAndStop("请重新配置 $problem，监测已停止")
         return false
@@ -251,11 +252,11 @@ class MonitorService : Service() {
     private suspend fun collectFrames(initial: MonitorChannel) {
         var next: MonitorChannel? = initial
         while (scope.isActive) {
-            val root = next
+            val channel = next
             next = null
-            if (root != null) {
+            if (channel != null) {
                 try {
-                    FrameSampler(this, root).run { pulse ->
+                    FrameSampler(this, channel).run { pulse ->
                         val at = SystemClock.elapsedRealtimeNanos()
                         scope.launch { receiveFrames(pulse, at) }
                     }
@@ -264,11 +265,15 @@ class MonitorService : Service() {
                 } catch (e: Exception) {
                     MonitorDiagnostics.event("fps/reconnect", "${e.javaClass.simpleName} ${e.message.orEmpty()}", 3500)
                 } finally {
-                    root.close()
+                    channel.close()
                 }
             }
+            if (!mode.admitsMonitor()) {
+                withContext(Dispatchers.Main.immediate) { failAndStop("连接已中断，请重新授权") }
+                return
+            }
             delay(1700)
-            next = RootCommands.openMonitor { MonitorDiagnostics.event("fps/root", it, 3500) }?.let(::MonitorChannel)
+            next = backend.openMonitor { MonitorDiagnostics.event("fps/session", it, 3500) }?.let(::MonitorChannel)
         }
         next?.close()
     }
@@ -355,7 +360,7 @@ class MonitorService : Service() {
 
     private suspend fun readPowerNodes(results: AtomicReference<Pair<CommandResult, Long>?>) {
         while (scope.isActive) {
-            val channel = RootCommands.openMonitor { MonitorDiagnostics.event("power/root", it, 4500) }
+            val channel = backend.openMonitor { MonitorDiagnostics.event("power/session", it, 4500) }
                 ?.let(::MonitorChannel)
             if (channel != null) {
                 try {

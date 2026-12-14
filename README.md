@@ -2,14 +2,20 @@
 
 ## ⬇️ 下载 APK
 
-**[点击下载 MoPulse 2.00（ARM64，约 5 MB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.00.apk)**
+**[点击下载 MoPulse 2.0.1（ARM64，约 5 MB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.0.1.apk)**
 
+
+## ADB 免 Root 源码版
+
+[无线调试授权教程、三种模式对照、测试范围与许可证](docs/ADB.md)
+
+基于 2.00 源码新增本机无线调试。此源码交付不含安装包。此前发布的 2.00 不含本次变更。
 
 [预测性返回专项说明与验收](docs/PREDICTIVE-BACK-r12.md)
 
 [液态玻璃移植、组件覆盖与测试](docs/STAGE6-GLASS.md)
 
-MoQiu 开发的 Android 显示管理和专业性能分析工具，原名 MONEX Pulse。正式版本号为 2.00，应用包名为 `com.moqiu.monex.pulse`，支持 Android 13/API 33 及以上。验收安装包为 ARM64。
+MoQiu 开发的 Android 显示管理和专业性能分析工具，原名 MONEX Pulse。正式版本号为 2.0.1，应用包名为 `com.moqiu.monex.pulse`，支持 Android 13/API 33 及以上。验收安装包为 ARM64。
 
 [第六阶段视觉与回归说明](docs/STAGE6.md)
 
@@ -26,7 +32,7 @@ MoQiu 开发的 Android 显示管理和专业性能分析工具，原名 MONEX P
 | 导出 | 高清报告长图、原始 CSV、批量 ZIP、系统分享 |
 | 系统控制中心 | 性能记录、悬浮监视窗两个磁贴 |
 
-普通模式可查看基础设备信息。Root 模式在 Shell 实测 UID 0 和系统权限均通过后启用专业功能。功耗为电池侧整机读数，刷新率与应用 FPS 各自独立。
+普通模式可查看基础设备信息。Root 模式在 Shell 实测 UID 0 和系统权限均通过后启用专业功能。ADB 模式校验 Shell UID 2000 后按系统能力开放功能。功耗为电池侧整机读数，刷新率与应用 FPS 各自独立。
 
 ## 构建
 

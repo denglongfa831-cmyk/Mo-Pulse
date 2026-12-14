@@ -72,8 +72,8 @@ internal fun SettingsPage(
     DisplayCard(onClick = onPermission) {
         Column(Modifier.padding(Rhythm.inset), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             InstrumentHeader(Glyph.Shield, "权限管理")
-            Txt(if (preferences.mode == WorkMode.Normal) "普通模式 · 只读" else "Root 模式", Type.Title)
-            Caption(if (preferences.mode == WorkMode.Normal) "仅查看基础设备信息" else permission.rootMessage)
+            Txt(if (preferences.mode == WorkMode.Normal) "普通模式 · 只读" else preferences.mode.label, Type.Title)
+            Caption(if (preferences.mode == WorkMode.Normal) "仅查看基础设备信息" else permission.description(preferences.mode))
         }
     }
     SettingsGroup("个性化") {
@@ -138,8 +138,8 @@ private fun PreferenceRow(
 
 @Composable
 internal fun PermissionPage(mode: WorkMode, state: PermissionState, onMode: (WorkMode) -> Unit, manager: PermissionManager) {
-    Panel {
-        StatusLine(Glyph.Shield, if (mode == WorkMode.Normal) "普通模式 · 只读" else mode.label, state.rootMessage)
+    if (mode == WorkMode.Adb) AdbPanel() else Panel {
+        StatusLine(Glyph.Shield, if (mode == WorkMode.Normal) "普通模式 · 只读" else mode.label, state.description(mode))
         Divider()
         Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
             Txt("Root 授权状态", modifier = Modifier.weight(1f))
@@ -178,7 +178,7 @@ internal fun ModeOptions(selected: WorkMode, onSelect: (WorkMode) -> Unit) {
             GlasmioPreferenceEntry(
                 title = { Txt(mode.label) }, description = mode.description,
                 modifier = Modifier.semantics { this.selected = chosen },
-                icon = { Icon(if (mode == WorkMode.Root) Glyph.Shield else Glyph.Home, Modifier.size(20.dp),
+                icon = { Icon(if (mode == WorkMode.Normal) Glyph.Home else Glyph.Shield, Modifier.size(20.dp),
                     if (chosen) palette.accent else palette.muted) },
                 trailingContent = { if (chosen) Icon(Glyph.Check, Modifier.size(18.dp), palette.accent) },
                 onClick = { onSelect(mode) }, showTopSeparator = index > 0,

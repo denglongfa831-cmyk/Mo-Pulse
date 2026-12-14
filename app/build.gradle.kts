@@ -12,8 +12,8 @@ android {
         applicationId = "com.moqiu.monex.pulse"
         minSdk = 33
         targetSdk = 37
-        versionCode = 200
-        versionName = "2.00"
+        versionCode = 201
+        versionName = "2.0.1"
     }
 
     buildFeatures {
@@ -55,4 +55,6 @@ dependencies {
     implementation("io.github.neoruaa.glasmio:glasmio-preference:0.1.6")
     implementation("io.github.kyant0:shapes:1.2.1")
     implementation("com.github.topjohnwu.libsu:core:6.0.0")
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
 }

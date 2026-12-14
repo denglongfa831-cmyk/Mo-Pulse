@@ -123,10 +123,15 @@ internal enum class MonitorRead(val id: Int) {
     }
 }
 
-internal class RootMonitorSession(private val process: Process, private val shell: Shell) : AutoCloseable {
-    fun isAlive(): Boolean = process.isAlive
+internal interface MonitorSession : AutoCloseable {
+    fun isAlive(): Boolean
+    fun read(operation: MonitorRead, value: String = ""): CommandResult
+}
 
-    fun read(operation: MonitorRead, value: String = ""): CommandResult {
+internal class RootMonitorSession(private val process: Process, private val shell: Shell) : MonitorSession {
+    override fun isAlive(): Boolean = process.isAlive
+
+    override fun read(operation: MonitorRead, value: String): CommandResult {
         val args = operation.arguments(value) ?: return CommandResult.failure("无效的只读监测参数")
         return try {
             val result = shell.newJob().add(args.joinToString(" ", transform = DisplayGuardTransport::quote))

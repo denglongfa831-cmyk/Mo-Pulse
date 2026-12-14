@@ -50,8 +50,8 @@ class MiniAndQuickControlsTest {
     @Test fun trueSystemFailuresCannotBeOverriddenByManualVendorConfirmation() {
         val ready = ProfessionalChecks(overlay = true, notifications = true, channelBlocked = false,
             batteryExempt = true, vendorReviewRequired = true, vendorReviewed = true, confirmed = true)
-        assertTrue(ready.allows(rootVerified = true))
-        assertFalse(ready.allows(rootVerified = false))
+        assertTrue(ready.allows(verified = true))
+        assertFalse(ready.allows(verified = false))
         assertFalse(ready.copy(overlay = false).allows(true))
         assertFalse(ready.copy(channelBlocked = true).allows(true))
         assertFalse(ready.copy(notifications = false).allows(true))

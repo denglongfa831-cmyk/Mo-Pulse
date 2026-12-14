@@ -25,13 +25,15 @@ internal fun RefreshRateCard(
     val actual = display.refreshHz.value
     val target = state.target
     val reached = state.applied && target != null && actual?.let { samePanelRate(it, target) } == true
-    val canWrite = authorized && display.displayId == 0 && !displayBusy
+    val canWrite = authorized && state.writable && display.displayId == 0 && !displayBusy
     val canSelect = canWrite && supported.size > 1
     val status = when {
         display.displayId != 0 -> "刷新率控制仅支持内置默认显示器"
-        !authorized -> "需要已验证的 Root 才能切换"
+        !authorized -> "需要已验证的 Root 或 ADB 才能切换"
         displayBusy -> "等待分辨率与 DPI 确认"
         state.writing -> "正在写入并核对系统策略"
+        state.adb && state.applied && !reached -> "策略已回读 · 当前物理模式待复核"
+        state.adb && state.message != null -> state.message
         state.failure -> state.message
         target != null && target !in supported -> "目标 ${target.decimal()} Hz 在当前面板模式下不可选"
         target != null && !reached -> "目标 ${target.decimal()} Hz · 系统尚未达到目标"

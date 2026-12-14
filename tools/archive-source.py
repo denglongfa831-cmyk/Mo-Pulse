@@ -26,7 +26,7 @@ with ZipFile(args.zip_file, "w", ZIP_DEFLATED, compresslevel=6) as archive:
             if source.is_symlink() or (not source.exists()):
                 raise ValueError(f"Unexpected source file: {source}")
             if source.is_file():
-                archive.write(source, Path("MoPulse-1.000") / source.relative_to(root))
+                archive.write(source, Path("MoPulse-ADB") / source.relative_to(root))
 with ZipFile(args.zip_file) as archive:
     if bad_entry := archive.testzip():
         raise RuntimeError(f"Corrupt archive member: {bad_entry}")

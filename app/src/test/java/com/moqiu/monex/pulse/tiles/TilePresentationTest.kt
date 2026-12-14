@@ -15,7 +15,7 @@ class TilePresentationTest {
 
     @Test
     fun startupAndSafetyDoNotAdvertiseActive() {
-        assertEquals(TilePresentation(false, "正在验证 Root"), tilePresentation(false, false, true, true, false, null))
+        assertEquals(TilePresentation(false, "正在验证权限"), tilePresentation(false, false, true, true, false, null))
         assertEquals(TilePresentation(false, "等待显示确认"), tilePresentation(true, false, false, true, true, null))
     }
 

@@ -226,3 +226,7 @@ https://github.com/anlaki-py/akihz/tree/bba20c7569b2f73f38e6f2ced64d727a3122c21e
 NativeRateKeys.kt adapts OEM routing, selected settings keys and value mapping from
 OemSettingsStrategy.kt, OemKeyCatalog.kt and RefreshRateSettingValue.kt.
 See akiHz-LICENSE.txt for the original MIT license.
+LibADB Android	Muntashir Al-Islam 及贡献者	3.1.1	https://github.com/MuntashirAkon/libadb-android/tree/3.1.1	Apache-2.0、BSD-3-Clause	本机 ADB 配对、认证与命令流，未修改。	libadb-LICENSE.txt|libadb-NOTICE.txt	com.github.MuntashirAkon:libadb-android:3.1.1
+Conscrypt	Google 及贡献者	2.5.3	https://github.com/google/conscrypt/tree/2.5.3	Apache-2.0	TLS 1.3 和配对密钥导出，未修改。	conscrypt-LICENSE.txt|conscrypt-NOTICE.txt	org.conscrypt:conscrypt-android:2.5.3
+SPAKE2 Android	Muntashir Al-Islam 及贡献者	2.2.1	https://github.com/MuntashirAkon/spake2-java/tree/2.2.1	LGPL-3.0	无线调试配对交换，未修改。允许为调试修改版库而逆向工程，可替换依赖重新链接。	spake2-LICENSE.txt|spake2-NOTICE.txt	com.github.MuntashirAkon.spake2-java:spake2-android:2.2.1
+Bouncy Castle	The Legion of the Bouncy Castle Inc.	1.81	https://github.com/bcgit/bc-java/tree/r1rv81	Bouncy Castle License	配对密钥派生和加密，未修改。	bouncycastle-LICENSE.txt	org.bouncycastle:bcprov-jdk15to18:1.81

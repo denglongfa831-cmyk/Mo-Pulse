@@ -82,7 +82,7 @@ internal class DisplayController(
 
     private fun journal(): Journal? {
         val token = storage.getString("token", null) ?: return null
-        val mode = WorkMode.Root.takeIf { it.name == storage.getString("mode", null) } ?: return null
+        val mode = WorkMode.entries.firstOrNull { it != WorkMode.Normal && it.name == storage.getString("mode", null) } ?: return null
         val targets = storage.getString("targets", null)?.split('|') ?: return null
         return Journal(token, mode, targets)
     }
@@ -93,13 +93,13 @@ internal class DisplayController(
 
     // The quick overlay does not need to probe DPI or resolution capabilities on each open.
     fun recoverIfPending() {
-        if (journal() != null && active?.isActive != true) refresh(WorkMode.Root, true, 0)
+        journal()?.mode?.let { if (active?.isActive != true) refresh(it, permissions.state.value.verified(it), 0) }
     }
 
     fun refresh(mode: WorkMode, verified: Boolean, displayId: Int?) {
         inspectedMode = mode
         currentId = displayId
-        eligible = verified && mode == WorkMode.Root && displayId == 0 && Process.myUid() / 100000 == 0
+        eligible = verified && mode != WorkMode.Normal && displayId == 0 && Process.myUid() / 100000 == 0
         inspection?.cancel()
         if (active?.isActive == true) return
         if (journal() != null) {
@@ -108,7 +108,7 @@ internal class DisplayController(
         }
         if (!eligible) {
             val reason = when {
-                mode == WorkMode.Normal -> "系统修改需要已验证的 Root"
+                mode == WorkMode.Normal -> "系统修改需要已验证的 Root 或 ADB"
                 !verified -> permissions.state.value.description(mode)
                 displayId != 0 -> "系统写入仅支持内置默认显示器"
                 else -> "系统写入仅支持设备所有者"
@@ -177,6 +177,10 @@ internal class DisplayController(
     override fun recover() {
         val journal = journal() ?: return
         if (active?.isActive == true) return
+        if (!permissions.state.value.verified(journal.mode)) {
+            mutable.update { it.copy(recoveryRequired = true, notice = "请切换到${journal.mode.label}并重新授权以检查回退") }
+            return
+        }
         mutable.update { it.copy(phase = "正在检查上一次安全事务", recoveryRequired = false, notice = null) }
         active = scope.launch {
             call(journal, GuardOperation.Revert)

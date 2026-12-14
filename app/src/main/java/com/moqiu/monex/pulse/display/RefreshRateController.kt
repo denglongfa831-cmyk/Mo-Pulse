@@ -51,11 +51,31 @@ internal class RefreshRateController(
     )
     val state = requests.state
 
-    private fun authorized() = preferences.state.value.mode == WorkMode.Root &&
-        permissions.state.value.rootVerified
+    private val adbPolicy = AdbRatePolicy(context)
+    private val adb get() = preferences.state.value.mode == WorkMode.Adb
+    private fun authorized() = permissions.state.value.verified(preferences.state.value.mode)
+    private var probing = false
+
+    private fun rootState() = RefreshRateState(target = storage.getString("target", null)?.toFloatOrNull(),
+        hasReceipt = storage.contains("backup"))
 
     fun refresh() {
-        if (!authorized() || state.value.writing || state.value.failure) return
+        if (state.value.writing) return
+        if (state.value.adb != adb) requests.replace(if (adb) RefreshRateState(adb = true, writable = false) else rootState())
+        if (!authorized()) return
+        if (adb) {
+            if (probing) return
+            val revision = requests.revision
+            probing = true
+            scope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) { adbPolicy.probe() }
+                    if (revision == requests.revision && adb && authorized()) requests.replace(result)
+                } finally { probing = false }
+            }
+            return
+        }
+        if (state.value.failure) return
         val version = requests.revision
         scope.launch {
             val actual = withContext(Dispatchers.IO) {
@@ -68,30 +88,41 @@ internal class RefreshRateController(
     fun checkOutside() = refresh()
 
     private fun blockedReason() = when {
-        !authorized() -> "刷新率控制需要当前用户的 Root 授权"
+        !authorized() -> "刷新率控制需要 Root 或 ADB 授权"
+        state.value.adb != adb || !state.value.writable -> "等待验证系统策略能力"
+        adb && storage.contains("backup") -> "请先在 Root 模式恢复系统默认"
+        !adb && adbPolicy.receipt -> "请先在 ADB 模式恢复系统默认"
         displayBusy() -> "请先完成分辨率与 DPI 确认"
         else -> null
     }
 
     fun select(hz: Float?) {
         blockedReason()?.let { return requests.reject(it) }
+        val viaAdb = adb
         val first = requests.submit(hz) ?: return
         scope.launch {
             var choice = first
             while (true) {
                 val current = choice
-                val (error, receipt) = withContext(Dispatchers.IO) {
+                val (error, receipt, observed) = withContext(Dispatchers.IO) {
                     val problem = try {
-                        blockedReason() ?: if (current.hz == null) restore() else apply(current.hz)
+                        blockedReason() ?: when {
+                            viaAdb != adb -> "工作模式已改变"
+                            viaAdb -> adbPolicy.change(current.hz)
+                            current.hz == null -> restore()
+                            else -> apply(current.hz)
+                        }
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (_: Exception) {
-                        "切换失败，请检查 Root 和系统策略"
+                        "切换失败，请检查授权和系统策略"
                     }
-                    problem to storage.contains("backup")
+                    if (viaAdb) Triple(problem, adbPolicy.receipt, adbPolicy.probe())
+                    else Triple(problem, storage.contains("backup"), null)
                 }
-                choice = requests.finish(current, receipt, error) ?: break
+                choice = requests.finish(current, receipt, error, observed) ?: break
             }
+            if (viaAdb != adb) refresh()
             changed()
         }
     }
@@ -133,7 +164,7 @@ internal class RefreshRateController(
         blockedReason()?.let { return it }
         val result = RootCommands.refreshRatePolicy(listOf("apply", value))
         if (!result.success || !result.output.contains("applied")) {
-            return "切换失败，请检查 Root 和系统策略"
+            return "切换失败，请检查授权和系统策略"
         }
         if (!storage.edit().putString("target", hz.toString()).commit()) {
             return "无法保存目标档位"

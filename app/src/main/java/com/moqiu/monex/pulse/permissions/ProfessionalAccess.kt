@@ -22,7 +22,7 @@ internal data class ProfessionalChecks(
     val systemReady get() = overlay && notifications && !channelBlocked && batteryExempt &&
         (!vendorReviewRequired || vendorReviewed)
 
-    fun allows(rootVerified: Boolean) = systemReady && rootVerified && confirmed
+    fun allows(verified: Boolean) = systemReady && verified && confirmed
     fun missing(): List<String> = buildList {
         if (!overlay) add("悬浮窗")
         if (!notifications || channelBlocked) add("监测通知")
@@ -55,8 +55,8 @@ internal object ProfessionalAccess {
         storage(context).edit().putBoolean("vendor_reviewed", true).apply()
     }
 
-    fun finishSetup(context: Context, rootVerified: Boolean): Boolean {
-        if (!rootVerified || !read(context).systemReady) return false
+    fun finishSetup(context: Context, verified: Boolean): Boolean {
+        if (!verified || !read(context).systemReady) return false
         storage(context).edit().putBoolean("setup_confirmed", true).apply()
         return true
     }

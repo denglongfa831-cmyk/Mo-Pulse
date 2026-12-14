@@ -11,9 +11,15 @@ import time
 import uuid
 import zipfile
 
-apk = Path(sys.argv[1])
-with zipfile.ZipFile(apk) as bundle:
-    original = bundle.read('display-guard.sh').decode('utf-8')
+adb = "--adb" in sys.argv
+if len(sys.argv) > 1 and not adb:
+    with zipfile.ZipFile(sys.argv[1]) as bundle:
+        original = bundle.read('display-guard.sh').decode('utf-8')
+else:
+    original = (Path(__file__).resolve().parents[1] / "app/src/main/resources/display-guard.sh").read_text()
+uid = "2000" if adb else "0"
+if adb:
+    original = "MP_ADB=1; export MP_ADB\n" + original
 
 with tempfile.TemporaryDirectory(prefix='mopulse-display-') as sandbox:
     root = Path(sandbox)
@@ -25,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix='mopulse-display-') as sandbox:
     (panel / 'size').write_text('960x1760')
     (panel / 'density').write_text('360')
     (panel / 'user').write_text('0')
-    (panel / 'uid').write_text('0')
+    (panel / 'uid').write_text(uid)
     (panel / 'boot').write_text('isolated-boot-1')
     fake = """#!PYTHONSHEBANG
 import os
@@ -45,6 +51,7 @@ if name == 'wm':
             sys.exit(2)
         (base / kind).write_text(new)
     print('Physical size: 1080x1920' if kind == 'size' else 'Physical density: 420')
+    if (base / 'ambiguous').exists(): print('Unknown override: 885')
     value = (base / kind).read_text()
     if value != 'reset':
         print(('Override size: ' if kind == 'size' else 'Override density: ') + value)
@@ -57,7 +64,7 @@ elif name == 'id':
 elif name == 'stat':
     path = Path(args[-1]).resolve()
     assert path.is_relative_to(base.parent)
-    print('0:' + oct(path.stat().st_mode & 0o777)[2:])
+    print((base / 'uid').read_text() + ':' + oct(path.stat().st_mode & 0o777)[2:])
 elif name == 'settings':
     raise AssertionError('display transaction must not touch refresh-rate settings')
 """
@@ -69,6 +76,7 @@ elif name == 'settings':
     patched = patched.replace('/system/bin/sh', '/bin/sh')
     patched = patched.replace('/data/system/monex-pulse-display', str(state.parent))
     patched = patched.replace('/proc/sys/kernel/random/boot_id', str(panel / 'boot'))
+    patched = patched.replace('/data/local/tmp/mopulse-display-shell', str(state.parent))
     guard.write_text(patched)
     env = os.environ | {'PULSE_PANEL_FIXTURE': str(panel)}
 
@@ -107,6 +115,17 @@ elif name == 'settings':
     exec_guard('prepare', uuid.uuid4().hex, '720x1280', '-', '120', '120', patched, error=True)
     original_values = panel_values()
 
+    if adb:
+        (panel / 'ambiguous').touch()
+        t = uuid.uuid4().hex
+        exec_guard('prepare', t, '720x1280', '-', '-', '-', patched)
+        await_state(t, 'aborted')
+        exec_guard('apply', t, error=True)
+        assert panel_values() == original_values
+        exec_guard('clear', t)
+        (panel / 'ambiguous').unlink()
+        print('Unrecognized Shell snapshots block changes.', flush=True)
+
     t = begin('720x1280', '-')
     await_state(t, 'pending')
     assert panel_values() == ('720x1280', original_values[1])
@@ -140,10 +159,10 @@ elif name == 'settings':
     await_state(t, 'pending')
     stop_worker()
     (panel / 'boot').write_text('isolated-boot-2')
-    (panel / 'uid').write_text('2000')
+    (panel / 'uid').write_text('0' if adb else '2000')
     exec_guard('recover', t, error=True)
     assert panel_values() == ('840x1500', '375')
-    (panel / 'uid').write_text('0')
+    (panel / 'uid').write_text(uid)
     exec_guard('recover', t)
     await_state(t, 'restored')
     assert panel_values() == ('800x1440', '330')

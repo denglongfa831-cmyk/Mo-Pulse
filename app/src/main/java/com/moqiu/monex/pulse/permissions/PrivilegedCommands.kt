@@ -28,7 +28,22 @@ interface PrivilegedCommands {
     suspend fun execute(command: ReadCommand): CommandResult
 }
 
-internal object RootCommands : PrivilegedCommands {
+internal interface Backend : PrivilegedCommands {
+    fun openMonitor(report: (String) -> Unit): MonitorSession?
+    suspend fun display(command: GuardCommand): CommandResult
+    suspend fun collapseShade(): CommandResult
+}
+
+internal fun WorkMode.backend(): Backend? = when (this) {
+    WorkMode.Root -> RootCommands
+    WorkMode.Adb -> AdbCommands
+    WorkMode.Normal -> null
+}
+
+internal fun WorkMode.admitsMonitor() = this == WorkMode.Root ||
+    (this == WorkMode.Adb && AdbCommands.link.value.verified)
+
+internal object RootCommands : Backend {
     internal fun findSu(): File? = (System.getenv("PATH").orEmpty().split(':').filter(String::isNotBlank) +
         listOf("/system/bin", "/system/xbin", "/sbin", "/debug_ramdisk"))
         .asSequence().distinct().map { File(it, "su") }.firstOrNull { it.isFile && it.canExecute() }
@@ -37,7 +52,7 @@ internal object RootCommands : PrivilegedCommands {
 
     fun openMonitor(): RootMonitorSession? = openMonitor { }
 
-    fun openMonitor(report: (String) -> Unit): RootMonitorSession? {
+    override fun openMonitor(report: (String) -> Unit): RootMonitorSession? {
         val suPath = findSu()?.absolutePath ?: "su"
         val process = runCatching { ProcessBuilder(suPath).start() }.getOrElse {
             report("启动 $suPath 失败：${it.javaClass.simpleName} ${it.message.orEmpty()}")
@@ -59,7 +74,7 @@ internal object RootCommands : PrivilegedCommands {
     override suspend fun execute(command: ReadCommand): CommandResult =
         run(listOf("/system/bin/timeout", "5") + command.arguments)
 
-    suspend fun display(command: GuardCommand): CommandResult =
+    override suspend fun display(command: GuardCommand): CommandResult =
         DisplayGuardTransport.arguments(command)?.let { run(it) }
             ?: CommandResult.failure("显示事务参数或看门狗资源无效")
 
@@ -71,7 +86,7 @@ internal object RootCommands : PrivilegedCommands {
     }
 
     // Only for an explicit notification tap during a verified monitoring session.
-    internal suspend fun collapseShade() =
+    override suspend fun collapseShade() =
         run(listOf("/system/bin/timeout", "2", "/system/bin/cmd", "statusbar", "collapse"))
 
     internal suspend fun refreshRatePolicy(arguments: List<String>): CommandResult {

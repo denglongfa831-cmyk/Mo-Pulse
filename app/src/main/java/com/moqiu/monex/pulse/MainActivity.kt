@@ -59,8 +59,8 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                combine(permissions.state.map { it.rootVerified }, checks, preferences.state.map { it.mode }) { root, access, mode ->
-                    mode == WorkMode.Root && access.allows(root)
+                combine(permissions.state, checks, preferences.state.map { it.mode }) { root, access, mode ->
+                    access.allows(root.verified(mode))
                 }.distinctUntilChanged().collect { ready ->
                     if (ready) MonitorRuntime.restoreWindows(this@MainActivity)
                 }
@@ -82,11 +82,11 @@ class MainActivity : ComponentActivity() {
                 else SystemBarStyle.light(transparent, 0xAA101713.toInt())
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
-            if (prefs.welcomed && prefs.mode == WorkMode.Root && !required.allows(permission.rootVerified) && !safety.busy) {
+            if (prefs.welcomed && (prefs.mode == WorkMode.Root || permission.verified(prefs.mode)) && !required.allows(permission.verified(prefs.mode)) && !safety.busy) {
                 PulseTheme(dark, prefs.glass && com.moqiu.monex.pulse.ui.canUseOptics(androidx.compose.ui.platform.LocalView.current.isHardwareAccelerated)) {
-                    ProfessionalSetup(required, permission, { permissions.authorize(WorkMode.Root) }, ::refreshAccess,
+                    ProfessionalSetup(required, permission, prefs.mode, { permissions.authorize(prefs.mode) }, ::refreshAccess,
                         onFinish = {
-                            ProfessionalAccess.finishSetup(this, permissions.state.value.rootVerified)
+                            ProfessionalAccess.finishSetup(this, permissions.state.value.verified(prefs.mode))
                             refreshAccess()
                         }, onNormal = {
                             preferences.update { it.copy(mode = WorkMode.Normal) }

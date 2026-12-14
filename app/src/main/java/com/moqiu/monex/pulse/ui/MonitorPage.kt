@@ -16,14 +16,14 @@ import com.moqiu.monex.pulse.permissions.WorkMode
 
 @Composable
 internal fun MonitorPage(
-    mode: WorkMode, rootVerified: Boolean, onPermission: () -> Unit,
+    mode: WorkMode, verified: Boolean, onPermission: () -> Unit,
     onWindows: () -> Unit, onRecording: () -> Unit, onChart: () -> Unit,
     onDetails: () -> Unit, onAnchor: (String, Float) -> Unit,
     actualHz: Float?,
 ) {
-    if (mode != WorkMode.Root || !rootVerified) {
+    if (mode == WorkMode.Normal || !verified) {
         Box(Modifier.onGloballyPositioned { onAnchor("overlay", it.positionInRoot().y) }) {
-            RootMonitoringRequired(mode, onPermission)
+            MonitoringAccessRequired(mode, onPermission)
         }
         return
     }
@@ -83,15 +83,15 @@ private fun LiveMonitorSummary(actualHz: Float?) {
 internal fun MonitorListDivider() = DisplayDivider(Modifier.padding(start = 57.dp, end = 15.dp))
 
 @Composable
-internal fun RootMonitoringRequired(mode: WorkMode, onPermission: () -> Unit) {
+internal fun MonitoringAccessRequired(mode: WorkMode, onPermission: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { OverlayPreferences.get(context) }
     val profiles by prefs.state.collectAsState()
     DisplayCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            StatusLine(Glyph.Shield, "性能监测需要 Root", if (mode == WorkMode.Normal) "当前为普通只读模式。" else "请重新验证授权。")
+            StatusLine(Glyph.Shield, "性能监测需要 Root 或 ADB", if (mode == WorkMode.Normal) "当前为普通只读模式。" else "请重新验证授权。")
             Action("权限管理", Modifier.fillMaxWidth(), prominent = true, onClick = onPermission)
-            if (mode == WorkMode.Root && profiles.values.any { it.options.locked }) {
+            if (mode != WorkMode.Normal && profiles.values.any { it.options.locked }) {
                 Action("解锁悬浮监视窗", Modifier.fillMaxWidth(), onClick = prefs::unlockAll)
             }
         }

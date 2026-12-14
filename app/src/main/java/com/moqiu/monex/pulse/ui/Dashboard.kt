@@ -27,7 +27,7 @@ internal fun Dashboard(
     navigate: (Tab) -> Unit, windows: () -> Unit,
     onPermission: () -> Unit, onRecovery: (() -> Unit)?,
 ) {
-    val professional = mode == WorkMode.Root && permission.rootVerified
+    val professional = permission.verified(mode)
     val model = listOf(identity.brand, identity.model).filter(String::isNotBlank).distinct()
         .joinToString(" ").ifBlank { "设备型号不可用" }
     val system = "Android ${identity.version.ifBlank { "不可用" }} · API ${identity.api}"
@@ -41,11 +41,12 @@ internal fun Dashboard(
                 Caption("$system · ${identity.abi.ifBlank { "架构不可用" }}")
                 Txt(when {
                     mode == WorkMode.Normal -> "普通模式 · 只读"
+                    mode == WorkMode.Adb -> permission.adbMessage
                     permission.checking -> "正在验证 Root"
                     professional -> "Root 已授权"
                     else -> "Root 未授权"
                 }, Type.Label, color = palette.link)
-                if (!professional && mode != WorkMode.Normal) Caption(permission.rootMessage)
+                if (!professional && mode == WorkMode.Root) Caption(permission.rootMessage)
             }
             Icon(Glyph.Arrow, Modifier.size(16.dp), palette.muted)
         }

@@ -1,5 +1,7 @@
 # MoPulse 开发进度
 
+当前源码支持 Root、ADB 和普通模式。详见 [ADB 变更及验证范围](docs/ADB.md)。下文保留此前阶段的历史记录。
+
 ## 1.000 r12 · 预测性返回专项
 
 按页面隔离采样和遮挡，统一 AndroidX 手势进度、取消与提交路径。保留 Glasmio 0.1.6。详见 [专项报告](docs/PREDICTIVE-BACK-r12.md)。

@@ -38,7 +38,7 @@ internal fun QuickPanel(
 ) {
     val prefs by session.preferences.state.collectAsState()
     val root by session.permissions.state.collectAsState()
-    val allowed = visible && prefs.mode == WorkMode.Root && root.rootVerified && !root.checking
+    val allowed = visible && root.verified(prefs.mode) && !root.checking
     val dark = when (prefs.theme) {
         ThemeChoice.System -> isSystemInDarkTheme()
         ThemeChoice.Dark -> true
@@ -95,7 +95,7 @@ internal fun QuickPanel(
                             horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             Icon(Glyph.Pulse, Modifier.size(23.dp), palette.accent)
                             Txt(if (editing) "自定义时长" else "MoPulse", Type.Section, Modifier.weight(1f))
-                            if (!allowed && visible) Caption(if (root.checking) "验证中" else "仅限 Root")
+                            if (!allowed && visible) Caption(if (root.checking) "验证中" else "请验证 Root 或 ADB")
                             GlassSurface(Modifier.size(34.dp).semantics { contentDescription = "关闭" },
                                 shape = Pill, onClick = dismiss) { Icon(Glyph.Close, Modifier.size(17.dp)) }
                         }
@@ -197,7 +197,7 @@ private fun RateChoices(session: DisplaySession, allowed: Boolean) {
         onDispose { displays.unregisterDisplayListener(listener) }
     }
     val rates = eligibleRates(panel)
-    val write = allowed && !rate.writing && !safety.busy && !safety.recoveryRequired
+    val write = allowed && rate.writable && !rate.writing && !safety.busy && !safety.recoveryRequired
     val actual = panel.hz
     val target = rate.target
     val reached = target != null && actual != null && samePanelRate(target, actual)
@@ -218,6 +218,8 @@ private fun RateChoices(session: DisplaySession, allowed: Boolean) {
     if (!rate.writing) {
         when {
             safety.recoveryRequired -> Caption("请先在显示页完成恢复")
+            rate.adb && rate.applied && !reached -> Caption("当前物理模式待复核")
+            rate.adb -> Caption(rate.message.orEmpty())
             rate.failure -> Caption(rate.message.orEmpty().take(48))
             target == null && rate.hasReceipt -> Caption("策略未确认，可恢复系统默认")
             target != null && !reached -> Caption("尚未达到 ${formatHz(target)} Hz")

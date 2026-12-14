@@ -15,7 +15,7 @@ import com.moqiu.monex.pulse.monitor.HudProfile
 import com.moqiu.monex.pulse.monitor.MonitorRuntime
 import com.moqiu.monex.pulse.monitor.OverlayPreferences
 import com.moqiu.monex.pulse.permissions.ProfessionalAccess
-import com.moqiu.monex.pulse.permissions.WorkMode
+import com.moqiu.monex.pulse.permissions.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,10 +76,10 @@ abstract class PulseTileService : TileService() {
 
         val session = DisplaySession.get(this)
         val access = ProfessionalAccess.read(this)
-        if (session.preferences.state.value.mode != WorkMode.Root || !access.systemReady || !access.confirmed) {
+        if (session.preferences.state.value.mode.admitsMonitor().not() || !access.systemReady || !access.confirmed) {
             guide(
                 access.missing().takeIf { it.isNotEmpty() }?.joinToString("、", prefix = "请先完成：")
-                    ?: "请先完成 Root 专业模式配置",
+                    ?: "请先完成 Root 或 ADB 专业模式配置",
             )
             return
         }
@@ -106,7 +106,7 @@ abstract class PulseTileService : TileService() {
         val monitor = MonitorRuntime.state.value
         val session = DisplaySession.get(this)
         val checked = ProfessionalAccess.read(this)
-        val configured = session.preferences.state.value.mode == WorkMode.Root && checked.systemReady && checked.confirmed
+        val configured = session.preferences.state.value.mode.admitsMonitor() && checked.systemReady && checked.confirmed
         val capture = CaptureRecorder.state.value
         return tilePresentation(
             running = monitor.running,
@@ -160,7 +160,7 @@ internal fun tilePresentation(
     if (running && active) return TilePresentation(true, "已开启")
     return TilePresentation(false, when {
         safetyBusy -> "等待显示确认"
-        starting -> "正在验证 Root"
+        starting -> "正在验证权限"
         !configured -> "需配置专业模式"
         !failure.isNullOrBlank() -> failure
         else -> "已关闭"

@@ -91,8 +91,8 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
     val pageCapture = rememberLayerBackdrop()
     val usable = permissions.usable(preferences.mode)
     val mode = preferences.mode
-    LaunchedEffect(mode) {
-        if (mode != WorkMode.Root && MonitorRuntime.state.value.let { it.running || it.initializing }) {
+    LaunchedEffect(mode, usable) {
+        if ((mode == WorkMode.Normal || (mode == WorkMode.Adb && !usable)) && MonitorRuntime.state.value.let { it.running || it.initializing }) {
             MonitorRuntime.requestStop(view.context)
         }
     }
@@ -111,7 +111,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
     }
 
     val rootKey = if (route == Route.Main) tab.name else route.name
-    LaunchedEffect(rootKey, display.physicalSize.value, permissions.rootVerified) {
+    LaunchedEffect(rootKey, display.physicalSize.value, permissions.verified(mode)) {
         if (rootKey == Tab.Display.name) rates.refresh()
     }
     val navbar = WindowInsets.navigationBars.union(WindowInsets.displayCutout).asPaddingValues().calculateBottomPadding()
@@ -209,20 +209,20 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                     Tab.Display.name -> {
                                         DisplayPage(display, original, safety, controls, displayDraft, savedSchemes.size, restore,
                                             { restore = it }, { route = Route.Schemes }, noPosition,
-                                            rateState, mode == WorkMode.Root && permissions.rootVerified, rates::select)
+                                            rateState, permissions.verified(mode), rates::select)
                                     }
                                     Route.Schemes.name -> {
                                         DisplaySchemesPage(savedSchemes, schemes, displayDraft, display, original, safety, controls)
                                     }
                                     Tab.Monitor.name -> {
-                                        MonitorPage(mode, permissions.rootVerified, { permissionPage(Route.Main) }, {
+                                        MonitorPage(mode, permissions.verified(mode), { permissionPage(Route.Main) }, {
                                             overlayParent = Route.Main
                                             route = Route.Overlay
                                         }, { tab = Tab.Records }, { route = Route.Chart }, { route = Route.MonitorDetails }, noPosition,
                                             display.refreshHz.value)
                                     }
                                     Route.Overlay.name -> {
-                                        if (mode == WorkMode.Root && permissions.rootVerified) OverlayCenter { id ->
+                                        if (permissions.verified(mode)) OverlayCenter { id ->
                                             if (selectedHud != id) {
                                                 holder.removeState(Route.Hud.name)
                                                 resetScroll(Route.Hud)
@@ -230,14 +230,14 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                             selectedHud = id
                                             route = Route.Hud
                                         }
-                                        else RootMonitoringRequired(mode) { permissionPage(Route.Overlay) }
+                                        else MonitoringAccessRequired(mode) { permissionPage(Route.Overlay) }
                                     }
                                     Route.Hud.name -> {
-                                        if (mode == WorkMode.Root && permissions.rootVerified) OverlaySettingsPage(selectedHud)
-                                        else RootMonitoringRequired(mode) { permissionPage(Route.Hud) }
+                                        if (permissions.verified(mode)) OverlaySettingsPage(selectedHud)
+                                        else MonitoringAccessRequired(mode) { permissionPage(Route.Hud) }
                                     }
                                     Tab.Records.name -> {
-                                        if (mode == WorkMode.Root && permissions.rootVerified) RecordsPage(comparisonSeed, onComparisonSeedConsumed = { comparisonSeed = null }) {
+                                        if (permissions.verified(mode)) RecordsPage(comparisonSeed, onComparisonSeedConsumed = { comparisonSeed = null }) {
                                             if (selectedRecord != it) {
                                                 holder.removeState(Route.RecordDetail.name)
                                                 resetScroll(Route.RecordDetail)
@@ -245,18 +245,18 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                             selectedRecord = it
                                             route = Route.RecordDetail
                                         }
-                                        else RootMonitoringRequired(mode) { permissionPage(Route.Main) }
+                                        else MonitoringAccessRequired(mode) { permissionPage(Route.Main) }
                                     }
                                     Route.Chart.name -> {
-                                        if (mode == WorkMode.Root && permissions.rootVerified) MonitorChart()
-                                        else RootMonitoringRequired(mode) { permissionPage(Route.Chart) }
+                                        if (permissions.verified(mode)) MonitorChart()
+                                        else MonitoringAccessRequired(mode) { permissionPage(Route.Chart) }
                                     }
                                     Route.MonitorDetails.name -> {
-                                        if (mode == WorkMode.Root && permissions.rootVerified) MonitorDetails(display.refreshHz.value)
-                                        else RootMonitoringRequired(mode) { permissionPage(Route.MonitorDetails) }
+                                        if (permissions.verified(mode)) MonitorDetails(display.refreshHz.value)
+                                        else MonitoringAccessRequired(mode) { permissionPage(Route.MonitorDetails) }
                                     }
                                     Route.RecordDetail.name -> {
-                                        if (mode == WorkMode.Root && permissions.rootVerified) {
+                                        if (permissions.verified(mode)) {
                                             selectedRecord?.let {
                                                 RecordDetailPage(it, onDeleted = { route = Route.Main }, onCompare = { id ->
                                                     comparisonSeed = id
@@ -264,7 +264,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                                     route = Route.Main
                                                 })
                                             }
-                                        } else RootMonitoringRequired(mode) { permissionPage(Route.RecordDetail) }
+                                        } else MonitoringAccessRequired(mode) { permissionPage(Route.RecordDetail) }
                                     }
                                     Route.Settings.name -> SettingsPage(
                                         preferences, opticsSupported, permissions,

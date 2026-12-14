@@ -33,7 +33,7 @@ internal object MonitorDiagnostics {
                 " raw=${result.output.lineSequence().take(10).joinToString(" | ").take(900)}"
             else -> ""
         }
-        event("cmd/${operation.name}", "arg=$input uid=0 exit=${result.exitCode} elapsed=${duration}ms " +
+        event("cmd/${operation.name}", "arg=$input exit=${result.exitCode} elapsed=${duration}ms " +
             "chars=${result.output.length} error=${result.error ?: "-"}$text", 6000)
     }
 
@@ -67,23 +67,23 @@ internal object MonitorDiagnostics {
 
 }
 
-/** One verified Root connection for a sampling lane. */
-internal class MonitorChannel(private var session: com.moqiu.monex.pulse.permissions.RootMonitorSession) : AutoCloseable {
+/** One verified channel for a sampling lane. */
+internal class MonitorChannel(private var session: com.moqiu.monex.pulse.permissions.MonitorSession) : AutoCloseable {
     private var verifiedAt = elapsedMs()
 
     @Synchronized
     fun read(operation: MonitorRead, input: String = ""): CommandResult {
         val start = elapsedMs()
-        if (!session.isAlive()) throw RootSessionLost("Root 进程已退出")
-        if (start - verifiedAt >= 120_000) {
+        if (!session.isAlive()) throw MonitorSessionLost("特权会话已退出")
+        if (session is com.moqiu.monex.pulse.permissions.RootMonitorSession && start - verifiedAt >= 120_000) {
             session.close()
             session = RootCommands.openMonitor { MonitorDiagnostics.event("root/renew", it) }
-                ?: throw RootSessionLost("Root 授权复验未通过")
+                ?: throw MonitorSessionLost("Root 授权复验未通过")
             verifiedAt = elapsedMs()
         }
         val result = session.read(operation, input)
         MonitorDiagnostics.command(operation, input, result, elapsedMs() - start)
-        if (!session.isAlive()) throw RootSessionLost("Root 读取中断，退出码 ${result.exitCode}")
+        if (!session.isAlive()) throw MonitorSessionLost("特权读取中断，退出码 ${result.exitCode}")
         return result
     }
 

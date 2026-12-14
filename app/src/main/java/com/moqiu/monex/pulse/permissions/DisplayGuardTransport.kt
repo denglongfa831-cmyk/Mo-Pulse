@@ -41,9 +41,9 @@ internal object DisplayGuardTransport {
             ?.bufferedReader()?.use { it.readText() }
     }
 
-    fun arguments(command: GuardCommand): List<String>? {
+    fun arguments(command: GuardCommand, adb: Boolean = false): List<String>? {
         val checked = command.checkedArguments() ?: return null
-        val body = script ?: return null
+        val body = (if (adb) "MP_ADB=1; export MP_ADB\n" else "") + (script ?: return null)
         val request = if (command.operation == GuardOperation.Prepare) checked + body else checked
         return listOf("/system/bin/timeout", "-k", "1", "8", "/system/bin/sh", "-c", body, "monex-display") + request
     }

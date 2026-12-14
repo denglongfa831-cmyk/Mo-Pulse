@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** The main screen and the notification panel use the same display transaction and Root identity. */
+/** The main screen and the notification panel use the same display transaction and verified identity. */
 internal class DisplaySession private constructor(context: Context) {
     val preferences = PulsePreferences(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -33,9 +33,28 @@ internal class DisplaySession private constructor(context: Context) {
 
     init {
         scope.launch {
+            var last = preferences.state.value.mode
+            preferences.state.map { it.mode }.distinctUntilChanged().collect { mode ->
+                if (last != mode) {
+                    MonitorRuntime.requestStop(context)
+                    if (last == WorkMode.Root) permissions.leaveRoot()
+                    if (last == WorkMode.Adb) {
+                        com.moqiu.monex.pulse.permissions.AdbCommands.disconnect()
+                        com.moqiu.monex.pulse.permissions.PairReply.cancel(context)
+                    }
+                    last = mode
+                }
+            }
+        }
+        scope.launch {
             combine(preferences.state, permissions.state) { prefs, permission ->
-                prefs.mode == WorkMode.Root && permission.rootVerified
-            }.distinctUntilChanged().collect { if (it) rates.refresh() }
+                permission.verified(prefs.mode)
+            }.distinctUntilChanged().collect {
+                rates.refresh()
+                if (!it && preferences.state.value.mode == WorkMode.Adb &&
+                    MonitorRuntime.state.value.let { state -> state.running || state.initializing }
+                ) MonitorRuntime.requestStop(context)
+            }
         }
         scope.launch { controls.state.map { it.busy }.distinctUntilChanged().collect(MonitorRuntime::suppressOverlay) }
     }

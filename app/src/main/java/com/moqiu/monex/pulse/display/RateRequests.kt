@@ -8,6 +8,8 @@ internal data class RateChoice(val hz: Float?)
 
 internal data class RefreshRateState(
     val target: Float? = null,
+    val adb: Boolean = false,
+    val writable: Boolean = true,
     val hasReceipt: Boolean = false,
     val applied: Boolean = false,
     val writing: Boolean = false,
@@ -24,6 +26,13 @@ internal class RateRequests(initial: RefreshRateState) {
     private var pending: RateChoice? = null
     var revision = 0L
         private set
+
+    fun replace(value: RefreshRateState) {
+        if (!state.value.writing) {
+            revision++
+            mutable.value = value
+        }
+    }
 
     fun submit(hz: Float?): RateChoice? {
         val old = state.value
@@ -59,7 +68,7 @@ internal class RateRequests(initial: RefreshRateState) {
         )
     }
 
-    fun finish(done: RateChoice, receipt: Boolean, error: String?): RateChoice? {
+    fun finish(done: RateChoice, receipt: Boolean, error: String?, observed: RefreshRateState? = null): RateChoice? {
         val old = state.value
         val confirmed = if (error == null) done else old.confirmed
         val next = pending
@@ -69,7 +78,9 @@ internal class RateRequests(initial: RefreshRateState) {
             mutable.value = old.copy(confirmed = confirmed, hasReceipt = receipt)
             return next
         }
-        mutable.value = RefreshRateState(
+        mutable.value = if (observed != null) {
+            if (error == null) observed else observed.copy(failure = true, message = error)
+        } else RefreshRateState(
             target = confirmed?.hz, confirmed = confirmed, hasReceipt = receipt,
             applied = error == null && done.hz != null, failure = error != null,
             message = error ?: done.hz?.let { "已锁定 ${formatHz(it)} Hz" } ?: "已恢复系统默认",

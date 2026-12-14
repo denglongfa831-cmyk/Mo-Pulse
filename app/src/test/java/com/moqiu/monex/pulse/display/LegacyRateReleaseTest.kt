@@ -15,12 +15,12 @@ class LegacyRateReleaseTest {
         assertEquals(original.copy(mode = "1080,2400,60"), reported.copy(mode = "1080,2400,60").release(applied, original))
     }
 
-    @Test fun policyTransportRejectsUncheckedArgumentsAndRemovedModesCannotLoad() {
+    @Test fun policyTransportRejectsUncheckedArgumentsAndOnlyKnownModesLoad() {
         val before = LegacyRateSnapshot("none", "null", "90")
         val desired = LegacyRateSnapshot("1080,2400,120", "120", "120")
         assertNotNull(LegacyRateReleaseCommand(before, desired).arguments())
         assertNull(LegacyRateReleaseCommand(before, desired.copy(mode = "1080,2400,120; id")).arguments())
         assertNull(LegacyRateSnapshot.parse("none|NaN|120"))
-        assertEquals(listOf("Root", "Normal"), WorkMode.entries.map { it.name })
+        assertEquals(listOf("Root", "Adb", "Normal"), WorkMode.entries.map { it.name })
     }
 }

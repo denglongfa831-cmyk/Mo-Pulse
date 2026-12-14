@@ -8,8 +8,9 @@ set -f
 op=$1
 token=$2
 uid=$(id -u)
-case "$uid" in
-    0) base=/data/system/monex-pulse-display ;;
+case "${MP_ADB:-0}:$uid" in
+    1:2000) base=/data/local/tmp/mopulse-display-shell ;;
+    0:0) base=/data/system/monex-pulse-display ;;
     *) echo '特权 UID 不可用'; exit 1 ;;
 esac
 dir="$base/current"
@@ -49,7 +50,12 @@ read_clock() {
 }
 boot_id() {
     # btime is also a boot marker on devices that hide the kernel boot UUID.
-    cat /proc/sys/kernel/random/boot_id 2>/dev/null || awk '$1=="btime"{print $2}' /proc/stat
+    marker=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || awk '$1=="btime"{print $2}' /proc/stat 2>/dev/null)
+    if [ -z "$marker" ] && [ "$uid" = 2000 ]; then
+        marker=$(run settings get global boot_count) || return 1
+        case "$marker" in ''|*[!0-9]*) return 1 ;; esac
+    fi
+    printf '%s\n' "$marker"
 }
 process_identity() {
     sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{if ($1 != "Z") print $4, $20}'
@@ -69,6 +75,15 @@ write_worker_identity() {
 }
 capture() {
     size_text=$(size_output) && dpi_text=$(dpi_output) || return 1
+    if [ "$uid" = 2000 ]; then
+        # Reject ambiguous snapshots instead of interpreting unknown OEM formats as reset.
+        [ "$(printf '%s\n' "$size_text" | grep -c '^Physical size:')" = 1 ] &&
+        [ "$(printf '%s\n' "$dpi_text" | grep -c '^Physical density:')" = 1 ] || return 1
+        printf '%s\n' "$size_text" | grep -Evq '^(Physical|Override) size: *[0-9]{3,5}x[0-9]{3,5}$' && return 1
+        printf '%s\n' "$dpi_text" | grep -Evq '^(Physical|Override) density: *[0-9]{2,4}$' && return 1
+        [ "$(printf '%s\n' "$size_text" | wc -l)" -le 2 ] &&
+        [ "$(printf '%s\n' "$dpi_text" | wc -l)" -le 2 ] || return 1
+    fi
     base_size=$(physical_size "$size_text")
     base_dpi=$(physical_dpi "$dpi_text")
     old_size=$(size_override "$size_text")
@@ -162,6 +177,12 @@ restore() {
     publish restored 0 "$1"
 }
 launch() {
+    # ADB must survive loss of adbd's shell and its controlling descriptors.
+    if [ "$uid" = 2000 ]; then
+        (trap '' HUP; exec setsid /system/bin/sh "$dir/worker.sh" "$1" "$token") </dev/null >> "$dir/log" 2>&1 &
+        printf '%s\n' "$!" > "$dir/launch-pid"
+        return
+    fi
     setsid /system/bin/sh "$dir/worker.sh" "$1" "$token" </dev/null >> "$dir/log" 2>&1 &
     printf '%s\n' "$!" > "$dir/launch-pid"
 }
@@ -169,6 +190,10 @@ worker() {
     if ! write_worker_identity; then
         if [ "$op" = recover-worker ]; then publish failed 0 '独立恢复进程未能建立'
         else publish aborted 0 '系统未能建立独立进程，已阻止显示修改'; fi
+        exit 1
+    fi
+    if [ "$uid" = 2000 ] && ! worker_live; then
+        publish failed 0 '无法独立核对 Shell 看门狗身份'
         exit 1
     fi
     load_spec || { publish aborted 0 '无法读取修改参数'; exit 1; }
@@ -197,6 +222,10 @@ worker() {
         exit
     fi
     if [ -f "$dir/revert" ]; then publish aborted 0 '未执行系统修改'; exit; fi
+    if [ "$uid" = 2000 ] && ! worker_live; then
+        publish aborted 0 'Shell 看门狗已失效，已阻止写入'
+        exit 1
+    fi
     if ! apply_all; then restore "$fault，已尝试恢复原参数"; exit; fi
     read_clock || { restore '无法启动安全倒计时'; exit; }
     end_seconds=$((seconds + 15))

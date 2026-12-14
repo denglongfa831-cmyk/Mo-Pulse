@@ -16,3 +16,7 @@
 4. 全屏报告的 Compose Dialog 负责独立窗口，内部重新建立 Host、页面捕获与 GlasmioPinnedPage。快捷控制只采样本窗口内容。跨应用悬浮读数保持原生 View 绘制与用户指定背景，不捕获游戏画面。系统磁贴、通知、静态导出图、曲线、文字、色样均不充当玻璃表面。
 
 详见 [第六阶段覆盖与验收](STAGE6-GLASS.md)。
+
+## 无线调试界面
+
+沿用 0.1.6、原有背景捕获与光学配置。首次选择和设置复用 ModeOptions、DisplayCard 与 GlasmioPreferenceEntry。AdbPanel 通过 Panel 调用 GlassSurface，通过 Action 调用 GlasmioButton。配对弹窗使用 DisplayModal 对应的 GlasmioAlertDialog，端口及配对码使用 ReportField 对应的 GlasmioEditableText。刷新率继续用原 DisplaySegmentedTrack。系统 RemoteInput 通知由系统绘制。上述为源码调用关系，仍需在设备上检查折射、拖动、深浅色及输入法遮挡。

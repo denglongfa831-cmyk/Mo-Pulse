@@ -12,9 +12,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-internal class RootSessionLost(message: String) : Exception(message)
+internal class MonitorSessionLost(message: String) : Exception(message)
 
-internal class FrameSampler(private val context: Context, private val root: MonitorChannel) {
+internal class FrameSampler(private val context: Context, private val channel: MonitorChannel) {
     private val power = context.getSystemService(PowerManager::class.java)
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private var target: ForegroundApp? = null
@@ -39,10 +39,10 @@ internal class FrameSampler(private val context: Context, private val root: Moni
     private var enabledStats = false
 
     private enum class FrameSource(val label: String) {
-        Latency("Root · SurfaceFlinger latency"),
-        TimeStats("Root · SurfaceFlinger TimeStats 区间 FPS"),
-        Timeline("Root · Perfetto FrameTimeline"),
-        Hwui("Root · HWUI 实际呈现"),
+        Latency("SurfaceFlinger latency"),
+        TimeStats("SurfaceFlinger TimeStats 区间 FPS"),
+        Timeline("Perfetto FrameTimeline"),
+        Hwui("HWUI 实际呈现"),
     }
 
     suspend fun run(publish: (FramePulse) -> Unit) {
@@ -91,10 +91,10 @@ internal class FrameSampler(private val context: Context, private val root: Moni
 
     private fun foreground(): ForegroundApp? {
         // WindowManager reflects the focused display, including fullscreen games and multi-window.
-        val focus = root.read(MonitorRead.Focus)
+        val focus = channel.read(MonitorRead.Focus)
         val focused = focus.takeIf { it.success }?.output?.let(::readWindowFocus)
         if (focused != null && focused.packageName != "com.android.systemui") return focused
-        val activity = root.read(MonitorRead.Foreground)
+        val activity = channel.read(MonitorRead.Foreground)
         if (activity.success) readForeground(activity.output)?.let { return it }
         if (focused != null) return focused
         reason = "前台应用识别失败 · Window ${status(focus)} · Activity ${status(activity)}"
@@ -165,7 +165,7 @@ internal class FrameSampler(private val context: Context, private val root: Moni
 
     private fun findLatency(app: ForegroundApp): Boolean {
         nextDiscovery = elapsedMs() + 3500
-        val listing = root.read(MonitorRead.Layers, app.packageName)
+        val listing = channel.read(MonitorRead.Layers, app.packageName)
         if (!listing.success) {
             reason = "SurfaceFlinger 图层枚举失败（${status(listing)}）"
             return false
@@ -178,7 +178,7 @@ internal class FrameSampler(private val context: Context, private val root: Moni
             reason = "未找到归属于前台应用的可呈现图层"
             return false
         }
-        val result = root.read(MonitorRead.PresentBatch, candidates.joinToString("\n"))
+        val result = channel.read(MonitorRead.PresentBatch, candidates.joinToString("\n"))
         val now = System.nanoTime()
         val answers = latencyBatch(result.output, candidates.size)
         val ranks = groups.flatMapIndexed { index, names -> names.map { it to index } }.toMap()
@@ -202,7 +202,7 @@ internal class FrameSampler(private val context: Context, private val root: Moni
 
     private fun latency(app: ForegroundApp) {
         val chosen = checkNotNull(layer)
-        val result = root.read(MonitorRead.Present, chosen)
+        val result = channel.read(MonitorRead.Present, chosen)
         val now = System.nanoTime()
         val times = if (result.success) presentTimes(result.output, now) else emptyList()
         logLatency(chosen, result, times, now)
@@ -228,7 +228,7 @@ internal class FrameSampler(private val context: Context, private val root: Moni
         // A game can replace its initial UI window with a BLAST/SurfaceView after loading.
         if (elapsedMs() < nextCheck) return
         nextCheck = elapsedMs() + 5000
-        val listing = root.read(MonitorRead.Layers, app.packageName)
+        val listing = channel.read(MonitorRead.Layers, app.packageName)
         if (!listing.success || renderLayerGroups(listing.output, app).none { it.any(::isNativeLayer) }) return
         bind(null, null, "出现原生渲染图层，重新绑定")
         nextDiscovery = 0
@@ -239,7 +239,7 @@ internal class FrameSampler(private val context: Context, private val root: Moni
         // FrameX uses SurfaceFlinger TimeStats; use per-layer cumulative snapshots without
         // clearing global counters or adopting the compositor-wide average.
         val before = System.nanoTime()
-        val first = root.read(MonitorRead.TimeStatsStart)
+        val first = channel.read(MonitorRead.TimeStatsStart)
         val observed = (before + System.nanoTime()) / 2
         if (!first.success) {
             reason = "TimeStats 无法启用（${status(first)}）"
@@ -258,7 +258,7 @@ internal class FrameSampler(private val context: Context, private val root: Moni
 
     private fun readTimeStats(app: ForegroundApp): Boolean {
         val before = System.nanoTime()
-        val reply = root.read(MonitorRead.TimeStats)
+        val reply = channel.read(MonitorRead.TimeStats)
         val observed = (before + System.nanoTime()) / 2
         nextRead = elapsedMs() + 850
         val dump = reply.takeIf { it.success && it.output.isNotBlank() }?.output?.let(::parseTimeStats)
@@ -299,17 +299,17 @@ internal class FrameSampler(private val context: Context, private val root: Moni
     }
 
     private fun stopTimeStats() {
-        if (enabledStats) runCatching { root.read(MonitorRead.TimeStatsStop) }
+        if (enabledStats) runCatching { channel.read(MonitorRead.TimeStatsStop) }
         enabledStats = false
         lastCounts = null
     }
 
     private fun timeline(app: ForegroundApp): Boolean {
         if (pids.isEmpty()) {
-            val result = root.read(MonitorRead.Pids, app.packageName)
+            val result = channel.read(MonitorRead.Pids, app.packageName)
             pids = result.output.split(Regex("\\s+")).mapNotNull(String::toIntOrNull).filter { it > 0 }.toSet()
         }
-        val reply = root.read(MonitorRead.Trace)
+        val reply = channel.read(MonitorRead.Trace)
         val now = SystemClock.elapsedRealtimeNanos()
         val decoded = decodeTracePayload(reply)
         val trace = decoded?.let { parseFrameTrace(it, app, pids, now) }
@@ -339,7 +339,7 @@ internal class FrameSampler(private val context: Context, private val root: Moni
     }
 
     private fun hwui(app: ForegroundApp): Boolean {
-        val reply = root.read(MonitorRead.UiFrames, app.packageName)
+        val reply = channel.read(MonitorRead.UiFrames, app.packageName)
         val now = System.nanoTime()
         val times = if (reply.success) uiPresentTimes(reply.output, app, now) else emptyList()
         MonitorDiagnostics.event("fps/hwui", "exit=${reply.exitCode} valid=${times.size} rawPresentNs=${times.takeLast(6)} " +

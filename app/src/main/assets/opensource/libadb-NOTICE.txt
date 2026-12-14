@@ -1,0 +1,6 @@
+LibADB Android, Copyright 2021 Muntashir Al-Islam. MoPulse chooses Apache-2.0.
+// Copyright 2013 Cameron Gutman
+// Copyright 2013 Google Inc.
+// Copyright 2020 Sam Palmer
+// Copyright 2020 南宫雪珊
+// Copyright 2022 Muntashir Al-Islam

@@ -29,6 +29,7 @@ import com.moqiu.monex.pulse.monitor.MonitorRuntime
 internal fun ProfessionalSetup(
     checks: ProfessionalChecks,
     permission: PermissionState,
+    mode: com.moqiu.monex.pulse.permissions.WorkMode,
     verifyRoot: () -> Unit,
     refresh: () -> Unit,
     onFinish: () -> Unit,
@@ -61,13 +62,13 @@ internal fun ProfessionalSetup(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(9.dp)) {
             val required = if (checks.vendorReviewRequired) 5 else 4
-            val done = required - checks.missing().size - if (permission.rootVerified) 0 else 1
+            val done = required - checks.missing().size - if (permission.verified(mode)) 0 else 1
             SectionTitle("权限检查", "$done / $required")
             Meter(done.toFloat() / required)
             Caption("通过检查后可使用监测、悬浮监视窗和通知快捷控制。")
             DisplayDivider()
-            SetupRow("Root 授权", permission.rootMessage, permission.rootVerified,
-                if (permission.checking) "验证中" else "验证", enabled = !permission.checking, action = verifyRoot)
+            SetupRow("${mode.label}授权", permission.description(mode), permission.verified(mode),
+                if (permission.checking) "验证中" else "验证", enabled = !permission.checking && mode == com.moqiu.monex.pulse.permissions.WorkMode.Root, action = verifyRoot)
             SetupRow("悬浮窗", "在游戏上显示悬浮监视窗", checks.overlay, "去授权") {
                 go(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg), Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
             }
@@ -103,7 +104,7 @@ internal fun ProfessionalSetup(
             }
             feedback?.let { Caption(it) }
             DisplayDivider()
-            Action("开始使用", Modifier.fillMaxWidth(), enabled = checks.systemReady && permission.rootVerified,
+            Action("开始使用", Modifier.fillMaxWidth(), enabled = checks.systemReady && permission.verified(mode),
                 prominent = true, onClick = onFinish)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Action("使用普通模式", onClick = onNormal)

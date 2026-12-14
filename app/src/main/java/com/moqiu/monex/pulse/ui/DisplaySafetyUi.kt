@@ -24,7 +24,7 @@ internal fun DisplaySafetyPage(safety: DisplaySafety, retry: () -> Unit) {
     }
     Module("恢复机制") {
         Caption("独立特权看门狗在写入前保存快照，并在每次写入后回读。未主动保留时恢复此次修改前的值。分辨率和 DPI 分别保存并恢复原值。")
-        Caption("如果系统重启或回退进程也被终止，重新打开应用后会通过 Root 检查未完成事务。权限无法使用时会保留记录并等待恢复。")
+        Caption("如果系统重启或回退进程也被终止，重新打开应用后会通过原授权通道 检查未完成事务。权限无法使用时会保留记录并等待恢复。")
         safety.notice?.let { GlassNotice(it) }
         if (safety.recoveryRequired) Action("重新检查并恢复", Modifier.fillMaxWidth(), onClick = retry)
     }
