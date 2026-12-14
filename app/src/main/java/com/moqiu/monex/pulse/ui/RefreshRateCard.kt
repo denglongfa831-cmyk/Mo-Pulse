@@ -70,7 +70,6 @@ internal fun RefreshRateCard(
                 DisplaySegmentedTrack(labels, selected, canWrite && (canSelect || state.hasReceipt),
                     available = { it == 0 || canSelect }, directDrag = true) { index -> select(supported.getOrNull(index - 1)) }
             }
-            status?.let { GlassNotice(it) }
         }
     }
 }
