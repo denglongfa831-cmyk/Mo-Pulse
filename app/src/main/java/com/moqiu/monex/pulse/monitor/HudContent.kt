@@ -1,6 +1,8 @@
 package com.moqiu.monex.pulse.monitor
 
 import android.content.Context
+import android.os.SystemClock
+import com.moqiu.monex.pulse.ui.NUMBER_INTERVAL_MS
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -77,6 +79,11 @@ internal class HudContent(context: Context) : FrameLayout(context) {
     fun style(id: HudPreset, config: OverlayOptions, width: Int, heightLimit: Int, isPreview: Boolean) {
         val nightMode = resources.configuration.uiMode
         if (styling == Triple(id, config, width) && maxHeight == heightLimit && preview == isPreview && night == nightMode) return
+        // A rebuilt view hierarchy needs its current values immediately.
+        removeCallbacks(refreshNumbers)
+        scheduled = false
+        pending = null
+        rebind = true
         styling = Triple(id, config, width)
         options = config
         preview = isPreview
@@ -204,6 +211,48 @@ internal class HudContent(context: Context) : FrameLayout(context) {
     }
 
     fun render(state: MonitorState, series: List<MonitorSample>, recording: CaptureState) {
+        graphViews.forEach { it.submit(series) }
+        if (options.recordControl) {
+            val label = if (recording.active) "●  ${elapsedLabel(recording.seconds)}  ·  结束" else "开始性能记录"
+            if (controls.text.toString() != label) controls.text = label
+            controls.setTextColor(if (recording.active) 0xffe84e65.toInt() else colors.accent)
+            controls.contentDescription = if (recording.active) "结束帧率记录，已录制 ${elapsedLabel(recording.seconds)}" else "开始帧率记录"
+        }
+        // Forced window updates (rotation, target changes, recording controls)
+        // must not bypass the number limit. Charts and controls stay immediate.
+        pending = state
+        if (scheduled) return
+        val wait = nextNumberAt - SystemClock.uptimeMillis()
+        if (wait <= 0) refreshNumbers.run()
+        else {
+            if (rebind) lastShown?.let(::bindNumbers)
+            scheduled = postDelayed(refreshNumbers, wait)
+        }
+        rebind = false
+    }
+
+    private var rebind = false
+    private var lastShown: MonitorState? = null
+    private var pending: MonitorState? = null
+    private var scheduled = false
+    private var nextNumberAt = 0L
+    private val refreshNumbers = Runnable {
+        scheduled = false
+        val state = pending ?: return@Runnable
+        pending = null
+        lastShown = state
+        nextNumberAt = SystemClock.uptimeMillis() + NUMBER_INTERVAL_MS
+        bindNumbers(state)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(refreshNumbers)
+        scheduled = false
+        pending = null
+        super.onDetachedFromWindow()
+    }
+
+    private fun bindNumbers(state: MonitorState) {
         if (styling?.first == HudPreset.Mini) {
             val labels = options.visible.map { metric ->
                 val (name, value) = metric.formatted(state, options)
@@ -226,20 +275,13 @@ internal class HudContent(context: Context) : FrameLayout(context) {
             }
             return
         }
-        options.visible.zip(values).forEach { (metric, labels) ->
+        options.visible.forEachIndexed { index, metric ->
             val (name, value) = metric.formatted(state, options)
-            val (caption, number) = labels
+            val (caption, number) = values[index]
             if (caption.text.toString() != name) caption.text = name
             caption.visibility = if (name.isEmpty()) GONE else VISIBLE
             if (number.text.toString() != value) number.text = value
             number.visibility = if (value.isEmpty()) GONE else VISIBLE
-        }
-        graphViews.forEach { it.submit(series) }
-        if (options.recordControl) {
-            val label = if (recording.active) "●  ${elapsedLabel(recording.seconds)}  ·  结束" else "开始性能记录"
-            if (controls.text.toString() != label) controls.text = label
-            controls.setTextColor(if (recording.active) 0xffe84e65.toInt() else colors.accent)
-            controls.contentDescription = if (recording.active) "结束帧率记录，已录制 ${elapsedLabel(recording.seconds)}" else "开始帧率记录"
         }
     }
 

@@ -28,6 +28,7 @@ import com.moqiu.monex.pulse.permissions.WorkMode
 import com.moqiu.monex.pulse.preferences.ThemeChoice
 import io.github.neoruaa.glasmio.glass.*
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -84,7 +85,7 @@ internal fun QuickPanel(
             scaleY = scaleX
         }.clip(LargeShape)) {
             if (optical) {
-                PulseScene(Modifier.matchParentSize().glassBackdropSource(source).trackBackdropPosition(source),
+                PulseScene(Modifier.matchParentSize().layerBackdrop(source, reuseContent = true).trackBackdropPosition(source),
                     capture.active, showing, editing, limit)
             }
             CompositionLocalProvider(LocalGlassBackdrop provides source, LocalBlurBackdrop provides source) {
@@ -138,6 +139,7 @@ private fun PulseScene(modifier: Modifier, recording: Boolean, showing: Boolean,
         else -> .86f
     }, motion(), label = "脉冲位置")
     val level = animateFloatAsState(if (showing) .66f else .39f, motion(), label = "监视窗")
+    val wave = remember { Path() }
     Canvas(modifier) {
         drawRect(colors.background)
         val x = size.width * position.value
@@ -145,7 +147,8 @@ private fun PulseScene(modifier: Modifier, recording: Boolean, showing: Boolean,
         val unit = size.minDimension / 9f
         drawCircle(colors.accentFill, unit * 5, Offset(x, y))
         drawCircle(colors.blueTint.copy(alpha = .25f), unit * 3, Offset(size.width - x, size.height - y))
-        val wave = Path().apply {
+        wave.apply {
+            reset()
             moveTo(0f, y)
             lineTo(x - unit, y)
             lineTo(x - unit * .4f, y - unit * 1.9f)
@@ -196,7 +199,7 @@ private fun RateChoices(session: DisplaySession, allowed: Boolean) {
         displays.registerDisplayListener(listener, null)
         onDispose { displays.unregisterDisplayListener(listener) }
     }
-    val rates = eligibleRates(panel)
+    val rates = remember(panel) { eligibleRates(panel) }
     val write = allowed && rate.writable && !rate.writing && !safety.busy && !safety.recoveryRequired
     val actual = panel.hz
     val target = rate.target
@@ -204,7 +207,7 @@ private fun RateChoices(session: DisplaySession, allowed: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         Icon(Glyph.Rate, Modifier.size(19.dp), palette.accent)
         Txt("刷新率", Type.Label, Modifier.weight(1f))
-        Caption(if (rate.writing) "正在核对…" else actual?.let { "${formatHz(it)} Hz" } ?: "不可用")
+        Caption(if (rate.writing) "正在核对…" else displayedNumber(actual)?.let { "${formatHz(it)} Hz" } ?: "不可用")
     }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
         QuickKey("系统默认", active = !rate.hasReceipt && !rate.writing, enabled = write && rate.hasReceipt) {

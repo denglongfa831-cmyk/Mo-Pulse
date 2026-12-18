@@ -12,6 +12,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import rikka.shizuku.Shizuku
 
 private const val LOCAL = "127.0.0.1"
@@ -58,16 +60,28 @@ internal object AdbCommands : Backend {
         Shizuku.pingBinder() && Shizuku.checkSelfPermission() == 0
     }.getOrDefault(false)
 
-    fun refreshShizuku() {
-        if (client == null && shizukuReady()) {
-            val uid = shizukuRun(listOf("/system/bin/id", "-u"), 80)
-            if (uid.output.trim() == "2000" || uid.output.trim() == "0") {
-                link.value = Link(true, text = "已连接")
-                return
+    private var probe: Job? = null
+    private val probeLock = Mutex()
+
+    // Resume and permission callbacks can arrive together. Never wait for
+    // a shell on the UI thread or overwrite a newer pairing/disconnect.
+    @Synchronized fun refreshShizuku() {
+        if (client != null) return
+        probe?.cancel()
+        val ticket = generation
+        probe = scope.launch {
+            val uid = probeLock.withLock {
+                ensureActive()
+                if (shizukuReady()) shizukuRun(listOf("/system/bin/id", "-u"), 80) else null
             }
-        }
-        if (client == null && link.value.verified && !shizukuReady()) {
-            link.value = Link(text = "未连接")
+            synchronized(this@AdbCommands) {
+                if (!isActive || ticket != generation || client != null) return@synchronized
+                if (uid?.success == true && uid.output.trim() in setOf("2000", "0")) {
+                    link.value = Link(true, text = "已连接")
+                } else if (uid == null && link.value.verified) {
+                    link.value = Link(text = "未连接")
+                }
+            }
         }
     }
 
@@ -117,7 +131,9 @@ internal object AdbCommands : Backend {
             synchronized(this) {
                 if (ticket != generation) return false
                 if (code == null) {
+                    val previous = client
                     client = candidate
+                    if (previous != null) scope.launch { runCatching { previous.disconnect() } }
                     link.value = Link(true, text = "已连接")
                     heartbeat(candidate)
                 }

@@ -360,9 +360,9 @@ internal fun OverlaySettingsPage(id: HudPreset) {
 
 @Composable
 private fun HudPreview(id: HudPreset, options: OverlayOptions, mini: Boolean = false, miniatureLandscape: Boolean = false) {
-    val state by MonitorRuntime.state.collectAsState()
-    val chart = if (options.charts.isEmpty()) emptyList() else MonitorRuntime.chart.collectAsState().value
-    val capture = if (!options.recordControl) remember { CaptureState() } else CaptureRecorder.state.collectAsState().value
+    val state by MonitorRuntime.state.pageState(numbers = true)
+    val chart = if (options.charts.isEmpty()) emptyList() else MonitorRuntime.chart.pageState().value
+    val capture = if (!options.recordControl) remember { CaptureState() } else CaptureRecorder.state.pageState().value
     val density = LocalDensity.current
     if (id == HudPreset.Mini) {
         val position = options.miniPosition(miniatureLandscape)

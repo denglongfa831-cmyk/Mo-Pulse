@@ -59,7 +59,7 @@ internal fun RefreshRateCard(
             SectionTitle("实时刷新率", if (authorized) null else "只读")
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                InstrumentValue(actual?.decimal(), "Hz", 40, true)
+                InstrumentValue(displayedNumber(actual)?.decimal(), "Hz", 40, true)
                 Column {
                     Txt(targetLabel, Type.Label)
                     Caption(ceiling?.let { "面板最高 ${it.decimal()} Hz" } ?: "上限不可用")

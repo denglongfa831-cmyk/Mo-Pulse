@@ -3,6 +3,8 @@ package com.moqiu.monex.pulse.permissions
 import com.moqiu.monex.pulse.monitor.MonitorDiagnostics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -37,6 +39,7 @@ data class PermissionState(
 class PermissionManager(private val scope: CoroutineScope) {
     private val mutable = MutableStateFlow(PermissionState())
     val state = mutable.asStateFlow()
+    private var scan: Job? = null
     private var check: Job? = null
     private var recheckRoot = false
 
@@ -57,8 +60,15 @@ class PermissionManager(private val scope: CoroutineScope) {
     }
 
     fun refresh() {
+        if (scan?.isActive == true) return
+        scan = scope.launch {
+            val available = withContext(Dispatchers.IO) { RootCommands.hasSu() }
+            applyAvailability(available)
+        }
+    }
+
+    private fun applyAvailability(su: Boolean) {
         val previous = state.value
-        val su = RootCommands.hasSu()
         mutable.value = previous.copy(
             rootAvailable = su,
             rootVerified = previous.rootVerified && su,
@@ -80,6 +90,7 @@ class PermissionManager(private val scope: CoroutineScope) {
         refresh()
         check = scope.launch {
             mutable.value = state.value.copy(checking = true)
+            scan?.join()
             val answer = RootCommands.execute(ReadCommand.Identity)
             val uid = answer.output.trim().toIntOrNull().takeIf { answer.success }
             MonitorDiagnostics.event("root/verify", "id -u exit=${answer.exitCode} uid=$uid error=${answer.error ?: "-"}")

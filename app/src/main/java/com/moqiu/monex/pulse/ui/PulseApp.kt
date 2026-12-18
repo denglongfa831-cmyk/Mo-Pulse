@@ -23,7 +23,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.neoruaa.glasmio.glass.GlassSurface
-import io.github.neoruaa.glasmio.glass.glassBackdropSource
+import io.github.neoruaa.glasmio.core.LocalGlassAppearance
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
 import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.icons.SfSymbol
@@ -63,8 +64,9 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                       controls: DisplayController, rates: RefreshRateController, schemes: DisplaySchemes, dark: Boolean) {
     val preferences by stored.state.collectAsState()
     val permissions by manager.state.collectAsState()
-    val display by devices.display.collectAsState()
-    val battery = devices.battery.collectAsState()
+    val display = devices.display.collectAsState()
+    val displayId = display.field { it.displayId }
+    val physicalSize = display.field { it.physicalSize.value }
     val safety by controls.state.collectAsState()
     val rateState by rates.state.collectAsState()
     val savedSchemes by schemes.state.collectAsState()
@@ -97,12 +99,12 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
         }
     }
     var original by remember { mutableStateOf(OriginalDisplay()) }
-    LaunchedEffect(mode, usable, display.displayId) { controls.refresh(mode, usable, display.displayId) }
-    LaunchedEffect(display.displayId, display.physicalSize.value, usable, mode) {
+    LaunchedEffect(mode, usable, displayId) { controls.refresh(mode, usable, displayId) }
+    LaunchedEffect(displayId, physicalSize, usable, mode) {
         val privileged = if (usable && mode != WorkMode.Normal) object : PrivilegedCommands {
             override suspend fun execute(command: com.moqiu.monex.pulse.permissions.ReadCommand) = manager.run(mode, command)
         } else null
-        original = devices.originals(display.displayId, privileged)
+        original = devices.originals(displayId, privileged)
     }
 
     fun permissionPage(parent: Route) {
@@ -111,7 +113,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
     }
 
     val rootKey = if (route == Route.Main) tab.name else route.name
-    LaunchedEffect(rootKey, display.physicalSize.value, permissions.verified(mode)) {
+    LaunchedEffect(rootKey, physicalSize, permissions.verified(mode)) {
         if (rootKey == Tab.Display.name) rates.refresh()
     }
     val navbar = WindowInsets.navigationBars.union(WindowInsets.displayCutout).asPaddingValues().calculateBottomPadding()
@@ -162,8 +164,8 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
         Box(Modifier.fillMaxSize()) {
             // Only root-level sheets need a capture of the entire stage. Page
             // controls and the bar have closer, independent sources.
-            val capture = if (modal != null || safety.busy) {
-                Modifier.glassBackdropSource(pageCapture).trackBackdropPosition(pageCapture)
+            val capture = if (optical && (modal != null || safety.busy)) {
+                Modifier.layerBackdrop(pageCapture, reuseContent = true).trackBackdropPosition(pageCapture)
             } else Modifier
             Box(Modifier.fillMaxSize().then(capture)) {
                 if (!preferences.welcomed) {
@@ -185,7 +187,6 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                             null -> Route.valueOf(key).label
                         }
                         holder.SaveableStateProvider(key) {
-                            val noPosition: (String, Float) -> Unit = { _, _ -> }
                             PulsePage(
                                 title = title, brand = primary == Tab.Home,
                                 scroll = scrolls.getValue(key),
@@ -201,26 +202,26 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                             ) {
                                 when (key) {
                                     Tab.Home.name -> Dashboard(
-                                        devices.identity, battery.value, mode, permissions, display,
+                                        devices.identity, devices.battery, mode, permissions, devices.display,
                                         navigate = { tab = it },
                                         windows = { overlayParent = Route.Main; route = Route.Overlay },
                                         onPermission = { permissionPage(Route.Main) },
                                         onRecovery = if (safety.recoveryRequired) ({ route = Route.Safety }) else null,
                                     )
                                     Tab.Display.name -> {
-                                        DisplayPage(display, original, safety, controls, displayDraft, savedSchemes.size, restore,
-                                            { restore = it }, { route = Route.Schemes }, noPosition,
+                                        DisplayPage(display.value, original, safety, controls, displayDraft, savedSchemes.size, restore,
+                                            { restore = it }, { route = Route.Schemes },
                                             rateState, permissions.verified(mode), rates::select)
                                     }
                                     Route.Schemes.name -> {
-                                        DisplaySchemesPage(savedSchemes, schemes, displayDraft, display, original, safety, controls)
+                                        DisplaySchemesPage(savedSchemes, schemes, displayDraft, display.value, original, safety, controls)
                                     }
                                     Tab.Monitor.name -> {
                                         MonitorPage(mode, permissions.verified(mode), { permissionPage(Route.Main) }, {
                                             overlayParent = Route.Main
                                             route = Route.Overlay
-                                        }, { tab = Tab.Records }, { route = Route.Chart }, { route = Route.MonitorDetails }, noPosition,
-                                            display.refreshHz.value, { route = Route.Smart })
+                                        }, { tab = Tab.Records }, { route = Route.Chart }, { route = Route.MonitorDetails },
+                                            display.field { it.refreshHz.value }, { route = Route.Smart })
                                     }
                                     Route.Smart.name -> SmartSettingsPage {
                                         resetScroll(Route.SmartApps)
@@ -258,7 +259,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                         else MonitoringAccessRequired(mode) { permissionPage(Route.Chart) }
                                     }
                                     Route.MonitorDetails.name -> {
-                                        if (permissions.verified(mode)) MonitorDetails(display.refreshHz.value)
+                                        if (permissions.verified(mode)) MonitorDetails(display.field { it.refreshHz.value })
                                         else MonitoringAccessRequired(mode) { permissionPage(Route.MonitorDetails) }
                                     }
                                     Route.RecordDetail.name -> {
@@ -377,7 +378,7 @@ private fun PulseScenes(
                             tabs.forEach { page ->
                                 key(page) {
                                     PageLayer(motion, !switching || page == motion.front, transform = switching) {
-                                        PageBackdrop(active = page == motion.front) { content(page) }
+                                        PageBackdrop(page, active = page == motion.front) { content(page) }
                                     }
                                 }
                             }
@@ -390,7 +391,7 @@ private fun PulseScenes(
     pages.filterNot { it in roots }.forEach { page ->
         key(page) {
             PageLayer(motion, page == motion.front) {
-                PageBackdrop(active = page == motion.front) { content(page) }
+                PageBackdrop(page, active = page == motion.front) { content(page) }
             }
         }
     }
@@ -399,10 +400,19 @@ private fun PulseScenes(
 internal val LocalPageActive = compositionLocalOf { true }
 
 @Composable
-internal fun PageBackdrop(active: Boolean = true, content: @Composable () -> Unit) {
-    val capture = rememberLayerBackdrop()
+internal fun PageBackdrop(page: String? = null, active: Boolean = true, content: @Composable () -> Unit) {
+    // These routes have no page-local menu, sheet or alert. The toolbar,
+    // navigation and control lenses still use their independent sources.
+    val needsOverlay = when (page) {
+        Tab.Home.name, Tab.Monitor.name, Route.Chart.name, Route.MonitorDetails.name,
+        Route.About.name, Route.License.name, Route.Glass.name, Route.SmartApps.name -> false
+        else -> true
+    }
+    val capture = if (needsOverlay && LocalGlassAppearance.current.usesBackdrop) rememberLayerBackdrop() else null
     PulseBackdropProvider(capture) {
-        Box(Modifier.fillMaxSize().glassBackdropSource(capture).trackBackdropPosition(capture)) {
+        val source = if (capture == null) Modifier else Modifier
+            .layerBackdrop(capture, reuseContent = true).trackBackdropPosition(capture)
+        Box(Modifier.fillMaxSize().then(source)) {
             CompositionLocalProvider(LocalPageActive provides active, content = content)
         }
     }
@@ -418,10 +428,11 @@ internal fun PulsePage(
 ) {
     val distance = with(LocalDensity.current) { GlasmioHeaderCollapseDefaults.EnterBreakpoint.toPx().coerceAtLeast(1f) }
     val progress = remember(scroll, distance) { { (scroll.value / distance).coerceIn(0f, 1f) } }
+    val colors = palette
     GlasmioPinnedPage(
         title = title, scrollBarState = scroll, bottomPadding = bottom,
         // Keep the full viewport (including top padding) in GlasmioPageBody's own capture.
-        backgroundColor = palette.background, backgroundBrush = palette.wallpaper(),
+        backgroundColor = colors.background, backgroundBrush = remember(colors) { colors.wallpaper() },
         onNavigateBack = onBack, navigateBackContentDescription = "返回",
         actions = actions, collapseProgressProvider = if (compact) null else progress,
         topBarBlurProgressProvider = progress,

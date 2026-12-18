@@ -87,10 +87,12 @@ internal fun MonitorChart(openFull: (() -> Unit)? = null) {
 
 @Composable
 private fun LivePlot(metric: ChartMetric, span: Int, compact: Boolean) {
-    val samples by MonitorRuntime.chart.collectAsState()
-    val now by MonitorRuntime.state.collectAsState()
-    val endpoint = maxOf(now.seconds.toDouble(), samples.lastOrNull()?.let { it.elapsedNs / 1e9 - now.startedAt / 1e3 } ?: 0.0)
-    val points = remember(samples, metric, now.startedAt) {
+    val samples by MonitorRuntime.chart.pageState()
+    val clock = MonitorRuntime.state.pageState()
+    val startedAt = clock.field { it.startedAt }
+    val seconds = clock.field { it.seconds }
+    val endpoint = maxOf(seconds.toDouble(), samples.lastOrNull()?.let { it.elapsedNs / 1e9 - startedAt / 1e3 } ?: 0.0)
+    val points = remember(samples, metric, startedAt) {
         samples.asSequence().filter { if (metric == ChartMetric.Fps || metric == ChartMetric.Time) it.frameAttempt else it.powerAttempt }.map { s ->
             val timestamp = when (metric) {
                 ChartMetric.Temperature -> s.temperatureAtNs
@@ -99,8 +101,10 @@ private fun LivePlot(metric: ChartMetric, span: Int, compact: Boolean) {
                 ChartMetric.Watts -> s.powerAtNs
                 else -> null
             }
-            val at = (timestamp ?: s.elapsedNs) / 1e9 - now.startedAt / 1e3
-            val frameSeries = s.target?.let { "${it.packageName}/${it.activity}:${s.layer.orEmpty()}" }
+            val at = (timestamp ?: s.elapsedNs) / 1e9 - startedAt / 1e3
+            val frameSeries = if (metric == ChartMetric.Fps || metric == ChartMetric.Time) {
+                s.target?.let { "${it.packageName}/${it.activity}:${s.layer.orEmpty()}" }
+            } else null
             when (metric) {
                 ChartMetric.Fps -> PlotPoint(at, s.fps, frameSeries, s.frameGap)
                 ChartMetric.Watts -> PlotPoint(at, s.watts, s.direction.name)
@@ -115,8 +119,8 @@ private fun LivePlot(metric: ChartMetric, span: Int, compact: Boolean) {
     if (!compact) {
         val latest = points.lastOrNull()?.takeIf { it.seconds >= endpoint - span }
         val charging = metric == ChartMetric.Watts && latest?.series == PowerDirection.Charging.name
-        SectionTitle(if (charging) "充电功率" else metric.label, if (now.running) "最近 $span 秒" else "已停止")
-        InstrumentValue(latest?.value.number(if (metric == ChartMetric.Watts || metric == ChartMetric.Voltage) 2 else 1),
+        SectionTitle(if (charging) "充电功率" else metric.label, if (clock.field { it.running }) "最近 $span 秒" else "已停止")
+        InstrumentValue(displayedNumber(latest?.value, metric).number(if (metric == ChartMetric.Watts || metric == ChartMetric.Voltage) 2 else 1),
             metric.unit, 34, true)
     }
     PerformancePlot(points, metric, endpoint - span, endpoint, live = true, compact = compact)

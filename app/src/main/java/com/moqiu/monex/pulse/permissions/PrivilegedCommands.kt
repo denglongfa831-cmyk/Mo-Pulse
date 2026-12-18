@@ -74,9 +74,10 @@ internal object RootCommands : Backend {
     override suspend fun execute(command: ReadCommand): CommandResult =
         run(listOf("/system/bin/timeout", "5") + command.arguments)
 
-    override suspend fun display(command: GuardCommand): CommandResult =
+    override suspend fun display(command: GuardCommand): CommandResult = withContext(Dispatchers.IO) {
         DisplayGuardTransport.arguments(command)?.let { run(it) }
             ?: CommandResult.failure("显示事务参数或看门狗资源无效")
+    }
 
     suspend fun releaseLegacyRate(command: com.moqiu.monex.pulse.display.LegacyRateReleaseCommand? = null): CommandResult? {
         val args = if (command == null) listOf("read") else command.arguments() ?: return null

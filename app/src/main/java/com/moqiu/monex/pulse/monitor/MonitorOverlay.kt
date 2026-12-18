@@ -37,7 +37,15 @@ internal class HudWindows(private val context: Context, private val prefs: Overl
 
     fun reconcile(state: MonitorState, chart: List<MonitorSample>, capture: CaptureState, suppressed: Boolean, force: Boolean) {
         val permission = Settings.canDrawOverlays(context)
-        val desired = if (state.running && permission && !suppressed) prefs.state.value.filterValues(HudProfile::visible)
+        val profiles = prefs.state.value
+        if (windows.isEmpty() && (!state.running || !permission || suppressed || profiles.values.none(HudProfile::visible))) {
+            val current = MonitorRuntime.windows.value
+            if (current.allowed != permission || current.suppressed != suppressed || current.mounted.isNotEmpty()) {
+                MonitorRuntime.hudStatus(HudStatus(permission, suppressed = suppressed))
+            }
+            return
+        }
+        val desired = if (state.running && permission && !suppressed) profiles.filterValues(HudProfile::visible)
             else emptyMap()
         val removed = windows.filterKeys { it !in desired }.keys.toList()
         removed.forEach { id -> if (windows[id]?.close() != false) windows.remove(id) }

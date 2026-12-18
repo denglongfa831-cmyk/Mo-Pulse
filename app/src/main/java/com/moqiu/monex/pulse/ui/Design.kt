@@ -3,7 +3,6 @@ package com.moqiu.monex.pulse.ui
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.glass.navigationGlassBackground
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
@@ -61,35 +60,22 @@ internal object Rhythm {
 
 internal val PulseColors.link get() = if (dark) Color(0xFF79BBFF) else Color(0xFF005ABB)
 
-private data class Colors(
-    val background: Color,
-    val panel: Color,
-    val subtle: Color,
-    val stroke: Color,
-    val ink: Color,
-    val muted: Color,
-    val accent: Color,
-    val accentFill: Color,
-    val blueTint: Color,
-    val hero: Color,
-)
-
-private val Light = Colors(
-    Color(0xFFF5F7FB), Color(0xFFFFFFFF), Color(0xFFEBF0F7), Color(0xFFD9DFE9),
-    Color(0xFF101725), Color(0xFF515F73), Color(0xFF007AFF), Color(0xFFE1EFFF),
-    Color(0xFF92C5FF), Color(0xFF101E36),
-)
-private val Dark = Colors(
-    Color(0xFF090C12), Color(0xFF141922), Color(0xFF202832), Color(0xFF354052),
-    Color(0xFFF4F7FF), Color(0xFFB1BCCD), Color(0xFF007AFF), Color(0xFF142F51),
-    Color(0xFF75B7FF), Color(0xFF122440),
-)
-
 @Immutable
 data class PulseColors(
     val background: Color, val panel: Color, val subtle: Color, val stroke: Color,
     val ink: Color, val muted: Color, val accent: Color, val accentFill: Color,
     val blueTint: Color, val hero: Color, val dark: Boolean,
+)
+
+private val Light = PulseColors(
+    Color(0xFFF5F7FB), Color(0xFFFFFFFF), Color(0xFFEBF0F7), Color(0xFFD9DFE9),
+    Color(0xFF101725), Color(0xFF515F73), Color(0xFF007AFF), Color(0xFFE1EFFF),
+    Color(0xFF92C5FF), Color(0xFF101E36), dark = false,
+)
+private val Dark = PulseColors(
+    Color(0xFF090C12), Color(0xFF141922), Color(0xFF202832), Color(0xFF354052),
+    Color(0xFFF4F7FF), Color(0xFFB1BCCD), Color(0xFF007AFF), Color(0xFF142F51),
+    Color(0xFF75B7FF), Color(0xFF122440), dark = true,
 )
 
 private val LocalPulseColors = staticCompositionLocalOf<PulseColors> { error("Missing PulseTheme") }
@@ -108,22 +94,18 @@ internal fun PulseTheme(
     glassDiffusion: Float = 0.5f,
     content: @Composable () -> Unit,
 ) {
-    val base = if (dark) Dark else Light
-    @Composable fun shade(color: Color) = animateColorAsState(color, motion(), label = "配色").value
-    val colors = PulseColors(
-        shade(base.background), shade(base.panel), shade(base.subtle), shade(base.stroke),
-        shade(base.ink), shade(base.muted), shade(base.accent), shade(base.accentFill),
-        base.blueTint, shade(base.hero), dark,
-    )
-    val glassColors = defaultGlassColors(dark, colors.accent).copy(
-        groupedBackground = colors.background, elevatedBackground = colors.panel,
-        content = colors.ink, secondaryContent = colors.muted, separator = colors.stroke.copy(alpha = .68f),
-        prominentContainer = colors.accent,
-    )
+    val colors = if (dark) Dark else Light
+    val glassColors = remember(colors) {
+        defaultGlassColors(dark, colors.accent).copy(
+            groupedBackground = colors.background, elevatedBackground = colors.panel,
+            content = colors.ink, secondaryContent = colors.muted, separator = colors.stroke.copy(alpha = .68f),
+            prominentContainer = colors.accent,
+        )
+    }
     GlasmioTheme(
         isDark = dark,
         colors = glassColors,
-        colorScheme = glasmioColorScheme(dark, colors.accent),
+        colorScheme = remember(colors) { glasmioColorScheme(dark, colors.accent) },
         shapes = shapes,
         appearance = GlassAppearance(liquidGlassEnabled = optical, reduceTransparency = !optical, glassDiffusion = glassDiffusion.coerceIn(0f, 1f)),
     ) {
@@ -146,10 +128,11 @@ internal fun PulseColors.wallpaper() = Brush.verticalGradient(
 internal fun PulseBackdropProvider(pageCapture: LayerBackdrop?, content: @Composable () -> Unit) {
     val enabled = LocalGlassAppearance.current.usesBackdrop
     val colors = palette
+    val wallpaper = remember(colors) { colors.wallpaper() }
     GlasmioBackdropHost(
         modifier = Modifier.fillMaxSize(),
         sampledContent = {
-            Box(Modifier.fillMaxSize().background(colors.wallpaper()))
+            Box(Modifier.fillMaxSize().background(wallpaper))
         },
     ) { scene ->
         val overlay = if (pageCapture != null && enabled) rememberSharedGlassBackdrop(scene, pageCapture) else scene

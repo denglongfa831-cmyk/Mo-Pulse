@@ -37,7 +37,7 @@ internal fun ProfessionalSetup(
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
-    val service by MonitorRuntime.state.collectAsState()
+    val service = monitorStatus()
     var feedback by rememberSaveable { mutableStateOf<String?>(null) }
     val system = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { refresh() }
     val notification = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }

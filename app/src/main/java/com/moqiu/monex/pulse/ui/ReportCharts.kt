@@ -1,6 +1,6 @@
 package com.moqiu.monex.pulse.ui
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
@@ -112,21 +112,25 @@ internal fun List<PlotPoint>.nearest(time: Double): PlotPoint? {
 /** Groups only contiguous observations. Keeps original extrema, visible gaps and stable stroke positions. */
 internal fun reducedPlot(points: List<PlotPoint>, start: Double, span: Double, bins: Int): List<Pair<PlotPoint, PlotLink>> {
     val result = ArrayList<Pair<PlotPoint, PlotLink>>()
-    val bucket = ArrayList<PlotPoint>()
+    // Real links have strictly increasing timestamps. Retain the indices
+    // of the same four extrema, including the first occurrence of ties.
+    var first = -1
+    var low = -1
+    var high = -1
+    var last = -1
     var previous: PlotPoint? = null
     var missing = false
     var group = Int.MIN_VALUE
     var incoming = PlotLink.None
     fun flush() {
-        if (bucket.isEmpty()) return
-        val first = bucket.first()
-        val last = bucket.last()
-        val low = bucket.minBy { it.minimum ?: it.value!! }
-        val high = bucket.maxBy { it.maximum ?: it.value!! }
-        listOf(first, low, high, last).distinct().sortedBy(PlotPoint::seconds).forEachIndexed { i, point ->
-            result.add(point to if (i == 0) incoming else PlotLink.Real)
-        }
-        bucket.clear()
+        if (first < 0) return
+        result.add(points[first] to incoming)
+        val earlier = minOf(low, high)
+        val later = maxOf(low, high)
+        if (earlier > first && earlier < last) result.add(points[earlier] to PlotLink.Real)
+        if (later != earlier && later > first && later < last) result.add(points[later] to PlotLink.Real)
+        if (last != first) result.add(points[last] to PlotLink.Real)
+        first = -1
     }
     val from = (points.lowerBound(start) - 1).coerceAtLeast(0)
     val until = (points.lowerBound(start + span) + 1).coerceAtMost(points.size)
@@ -144,7 +148,17 @@ internal fun reducedPlot(points: List<PlotPoint>, start: Double, span: Double, b
             incoming = link
             group = bin
         }
-        bucket.add(point)
+        if (first < 0) {
+            first = index
+            low = index
+            high = index
+        } else {
+            val min = points[low]
+            val max = points[high]
+            if ((point.minimum ?: point.value) < (min.minimum ?: min.value!!)) low = index
+            if ((point.maximum ?: point.value) > (max.maximum ?: max.value!!)) high = index
+        }
+        last = index
         previous = point
         missing = false
     }
@@ -200,13 +214,22 @@ internal fun ProfessionalChart(
     val inset = with(density) { maxOf(46.dp.toPx(), 44.sp.toPx()) }
     val margin = with(density) { 13.dp.toPx() }
     val measure = rememberTextMeasurer()
-    val start = axis.start
-    val span = axis.span
-    val end = start + span
+    val canReset by remember(axis) {
+        derivedStateOf { axis.span != axis.duration || axis.start != 0.0 || axis.cursor != null }
+    }
     val refs = remember(series) {
-        series.singleOrNull()?.points?.filter { it.value != null }?.takeIf { it.isNotEmpty() }?.let { p ->
-            listOf(p.minOf { it.minimum ?: it.value!! }, p.mapNotNull(PlotPoint::value).average(), p.maxOf { it.maximum ?: it.value!! })
-        }.orEmpty()
+        var count = 0
+        var total = 0.0
+        var low = Double.POSITIVE_INFINITY
+        var high = Double.NEGATIVE_INFINITY
+        for (point in series.singleOrNull()?.points.orEmpty()) {
+            val value = point.value ?: continue
+            low = minOf(low, point.minimum ?: value)
+            high = maxOf(high, point.maximum ?: value)
+            total += value
+            count++
+        }
+        if (count == 0) emptyList() else listOf(low, total / count, high)
     }
     DisplayCard {
         Column(Modifier.padding(start = 10.dp, end = 9.dp, top = 3.dp, bottom = 9.dp),
@@ -218,7 +241,7 @@ internal fun ProfessionalChart(
                     if (metric.label != metric.unit) Caption(metric.unit)
                 }
                 ReportIconButton(Glyph.Reset, "复位曲线",
-                    enabled = span != axis.duration || start != 0.0 || axis.cursor != null) { axis.reset() }
+                    enabled = canReset) { axis.reset() }
                 if (openFull != null) ReportIconButton(Glyph.Expand, "全屏查看${metric.label}", onClick = openFull)
             }
             if (refs.isNotEmpty()) {
@@ -264,7 +287,10 @@ internal fun ProfessionalChart(
                 }
                 detectTapGestures(onTap = { locate(it.x) }, onLongPress = { locate(it.x) })
             }
-            Canvas(modifier) {
+            Spacer(modifier.drawWithCache {
+                val start = axis.start
+                val span = axis.span
+                val end = start + span
                 val left = inset
                 val right = (size.width - margin).coerceAtLeast(left + 1)
                 val top = 12.sp.toPx()
@@ -283,72 +309,66 @@ internal fun ProfessionalChart(
                 fun y(v: Double) = bottom - ((v - lo) / (hi - lo)).toFloat() * (bottom - top)
                 val axisStyle = TextStyle(color = colors.muted, fontSize = 11.sp, fontFeatureSettings = "tnum")
                 val axisDigits = if (hi - lo < 1) 2 else if (hi - lo < 20) 1 else 0
-                for (row in 0..2) {
-                    val v = lo + (hi - lo) * row / 2
-                    val display = measure.measure(v.number(axisDigits).orEmpty(), style = axisStyle)
-                    drawLine(colors.stroke.copy(alpha = .65f), Offset(left, y(v)), Offset(right, y(v)))
-                    drawText(display, topLeft = Offset((left - display.size.width - 6.dp.toPx()).coerceAtLeast(0f),
-                        (y(v) - display.size.height / 2).coerceAtLeast(0f)))
-                }
-                val labelWidth = measure.measure(chartTime(end, span), style = axisStyle).size.width + 20.dp.toPx()
-                val subdivisions = ((right - left) / labelWidth).toInt().coerceIn(1, 4)
-                for (i in 0..subdivisions) {
-                    val t = start + span * i / subdivisions
-                    val display = measure.measure(chartTime(t, span), style = axisStyle)
-                    val labelX = (x(t) - display.size.width / 2f).coerceIn(0f, (size.width - display.size.width).coerceAtLeast(0f))
-                    drawText(display, topLeft = Offset(labelX, bottom + 7.dp.toPx()))
-                }
-                clipRect(left, top - 1f, right, bottom + 1f) {
-                    series.singleOrNull()?.bands?.forEach { band ->
-                        if (band.state == SamplingState.Interference && band.to > start && band.from < end) {
-                            val a = x(maxOf(start, band.from))
-                            val b = x(minOf(end, band.to))
-                            drawRect(Color(0x22FF9500), Offset(a, top),
-                                androidx.compose.ui.geometry.Size((b - a).coerceAtLeast(1f), bottom - top))
+                val dashed = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+                onDrawBehind {
+                    for (row in 0..2) {
+                        val v = lo + (hi - lo) * row / 2
+                        val display = measure.measure(v.number(axisDigits).orEmpty(), style = axisStyle)
+                        drawLine(colors.stroke.copy(alpha = .65f), Offset(left, y(v)), Offset(right, y(v)))
+                        drawText(display, topLeft = Offset((left - display.size.width - 6.dp.toPx()).coerceAtLeast(0f),
+                            (y(v) - display.size.height / 2).coerceAtLeast(0f)))
+                    }
+                    val labelWidth = measure.measure(chartTime(end, span), style = axisStyle).size.width + 20.dp.toPx()
+                    val subdivisions = ((right - left) / labelWidth).toInt().coerceIn(1, 4)
+                    for (i in 0..subdivisions) {
+                        val t = start + span * i / subdivisions
+                        val display = measure.measure(chartTime(t, span), style = axisStyle)
+                        val labelX = (x(t) - display.size.width / 2f).coerceIn(0f, (size.width - display.size.width).coerceAtLeast(0f))
+                        drawText(display, topLeft = Offset(labelX, bottom + 7.dp.toPx()))
+                    }
+                    clipRect(left, top - 1f, right, bottom + 1f) {
+                        series.singleOrNull()?.bands?.forEach { band ->
+                            if (band.state == SamplingState.Interference && band.to > start && band.from < end) {
+                                val a = x(maxOf(start, band.from))
+                                val b = x(minOf(end, band.to))
+                                drawRect(Color(0x22FF9500), Offset(a, top),
+                                    androidx.compose.ui.geometry.Size((b - a).coerceAtLeast(1f), bottom - top))
+                            }
+                        }
+                        for (ref in refs) drawLine(colors.muted.copy(alpha = .30f), Offset(left, y(ref)), Offset(right, y(ref)), pathEffect = dashed)
+                        series.forEachIndexed { i, item ->
+                            var last: Offset? = null
+                            val tint = chartColors[item.style % chartColors.size]
+                            val style = when (item.style) {
+                                1 -> PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 3.dp.toPx()))
+                                2 -> PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 3.dp.toPx()))
+                                3 -> PathEffect.dashPathEffect(floatArrayOf(10.dp.toPx(), 3.dp.toPx(), 3.dp.toPx(), 3.dp.toPx()))
+                                else -> null
+                            }
+                            for ((p, link) in visible[i]) {
+                                val dot = Offset(x(p.seconds), y(p.value!!))
+                                val ink = if (metric == ChartMetric.Watts && p.series == PowerDirection.Charging.name) tint.copy(alpha = .45f) else tint
+                                val prior = last
+                                if (prior != null && link != PlotLink.None) drawLine(ink, prior, dot, 1.8.dp.toPx(),
+                                    pathEffect = if (link == PlotLink.Bridged) dashed else style)
+                                else drawCircle(ink, 1.6.dp.toPx(), dot)
+                                if (p.minimum != null && p.maximum != null && p.minimum < p.maximum)
+                                    drawLine(ink.copy(alpha = .5f), Offset(dot.x, y(p.minimum)), Offset(dot.x, y(p.maximum)))
+                                last = dot
+                            }
+                        }
+                        axis.cursor?.takeIf { it in start..end }?.let { at ->
+                            drawLine(colors.muted, Offset(x(at), top), Offset(x(at), bottom))
+                            val p = series.firstOrNull()?.points?.nearest(at)
+                            p?.value?.let { v ->
+                                drawLine(colors.muted, Offset(left, y(v)), Offset(right, y(v)))
+                                drawCircle(chartColors[series.first().style], 3.dp.toPx(), Offset(x(p.seconds), y(v)))
+                            }
                         }
                     }
-                    val dashed = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
-                    for (ref in refs) drawLine(colors.muted.copy(alpha = .30f), Offset(left, y(ref)), Offset(right, y(ref)), pathEffect = dashed)
-                    series.forEachIndexed { i, item ->
-                        var last: Offset? = null
-                        val tint = chartColors[item.style % chartColors.size]
-                        val style = when (item.style) {
-                            1 -> PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 3.dp.toPx()))
-                            2 -> PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 3.dp.toPx()))
-                            3 -> PathEffect.dashPathEffect(floatArrayOf(10.dp.toPx(), 3.dp.toPx(), 3.dp.toPx(), 3.dp.toPx()))
-                            else -> null
-                        }
-                        for ((p, link) in visible[i]) {
-                            val dot = Offset(x(p.seconds), y(p.value!!))
-                            val ink = if (metric == ChartMetric.Watts && p.series == PowerDirection.Charging.name) tint.copy(alpha = .45f) else tint
-                            val prior = last
-                            if (prior != null && link != PlotLink.None) drawLine(ink, prior, dot, 1.8.dp.toPx(),
-                                pathEffect = if (link == PlotLink.Bridged) dashed else style)
-                            else drawCircle(ink, 1.6.dp.toPx(), dot)
-                            if (p.minimum != null && p.maximum != null && p.minimum < p.maximum)
-                                drawLine(ink.copy(alpha = .5f), Offset(dot.x, y(p.minimum)), Offset(dot.x, y(p.maximum)))
-                            last = dot
-                        }
-                    }
-                    axis.cursor?.takeIf { it in start..end }?.let { at ->
-                        drawLine(colors.muted, Offset(x(at), top), Offset(x(at), bottom))
-                        val p = series.firstOrNull()?.points?.nearest(at)
-                        p?.value?.let { v ->
-                            drawLine(colors.muted, Offset(left, y(v)), Offset(right, y(v)))
-                            drawCircle(chartColors[series.first().style], 3.dp.toPx(), Offset(x(p.seconds), y(v)))
-                        }
-                    }
                 }
-            }
-            axis.cursor?.takeIf { it in start..end }?.let { at ->
-                Column(Modifier.padding(horizontal = 4.dp, vertical = 3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Caption("定位 ${at.number(2)} s")
-                    series.forEach { line ->
-                        val p = line.points.nearest(at)
-                        InfoRow(if (series.size > 1) "${line.style + 1} · ${line.title}" else line.title, "${p?.seconds.number(2)?.plus(" s · ").orEmpty()}${p?.value.number(2) ?: "—"} ${metric.unit}")
-                    }
-                }
-            }
+            })
+            CursorReadout(axis, series, metric)
             Caption(if (metric == ChartMetric.Watts) "短虚线为短时缺测 · 淡色为充电" else "短虚线为短时缺测",
                 Modifier.padding(horizontal = 4.dp))
         }
@@ -363,4 +383,17 @@ private fun chartTime(seconds: Double, span: Double): String {
     val remainder = (total % 60).toString().padStart(2, '0')
     return if (minutes < 60) "$minutes:$remainder"
     else "${minutes / 60}:${(minutes % 60).toString().padStart(2, '0')}:$remainder"
+}
+
+@Composable
+private fun CursorReadout(axis: ReportAxis, series: List<PlotSeries>, metric: ChartMetric) {
+    axis.cursor?.takeIf { it in axis.start..(axis.start + axis.span) }?.let { at ->
+        Column(Modifier.padding(horizontal = 4.dp, vertical = 3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Caption("定位 ${at.number(2)} s")
+            series.forEach { line ->
+                val p = line.points.nearest(at)
+                InfoRow(if (series.size > 1) "${line.style + 1} · ${line.title}" else line.title, "${p?.seconds.number(2)?.plus(" s · ").orEmpty()}${p?.value.number(2) ?: "—"} ${metric.unit}")
+            }
+        }
+    }
 }

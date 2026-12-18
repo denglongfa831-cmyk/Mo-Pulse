@@ -131,12 +131,14 @@ internal fun SmartAppsPage() {
         Caption("正在读取应用…")
         return
     }
-    val visible = remember(loaded, selectedApps, query, system, onlySelected) {
-        val missing = if (onlySelected) (selectedApps - loaded.map { it.pkg }.toSet()).map { SmartApp(it, it, false) }
+    val selectionFilter = if (onlySelected) selectedApps else emptySet()
+    val visible = remember(loaded, selectionFilter, query, system, onlySelected) {
+        val term = query.trim()
+        val missing = if (onlySelected) (selectionFilter - loaded.map { it.pkg }.toSet()).map { SmartApp(it, it, false) }
             else emptyList()
         (loaded + missing).filter {
-            (if (onlySelected) it.pkg in selectedApps else system || !it.system) &&
-                (it.label.contains(query.trim(), true) || it.pkg.contains(query.trim(), true))
+            (if (onlySelected) it.pkg in selectionFilter else system || !it.system) &&
+                (it.label.contains(term, true) || it.pkg.contains(term, true))
         }
     }
     var count by rememberSaveable(query, system, onlySelected) { mutableIntStateOf(24) }

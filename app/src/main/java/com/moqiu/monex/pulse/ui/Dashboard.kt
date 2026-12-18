@@ -1,5 +1,6 @@
 package com.moqiu.monex.pulse.ui
 
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -23,7 +24,7 @@ import com.moqiu.monex.pulse.permissions.WorkMode
 
 @Composable
 internal fun Dashboard(
-    identity: DeviceIdentity, battery: BatterySnapshot, mode: WorkMode, permission: PermissionState, display: DisplaySnapshot,
+    identity: DeviceIdentity, battery: StateFlow<BatterySnapshot>, mode: WorkMode, permission: PermissionState, display: StateFlow<DisplaySnapshot>,
     navigate: (Tab) -> Unit, windows: () -> Unit,
     onPermission: () -> Unit, onRecovery: (() -> Unit)?,
 ) {
@@ -53,27 +54,9 @@ internal fun Dashboard(
         DisplayDivider(Modifier.padding(horizontal = Rhythm.inset))
         Column(Modifier.fillMaxWidth().clickable { navigate(Tab.Display) }.padding(Rhythm.inset),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            InstrumentHeader(Glyph.Screen, "当前显示")
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(22.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                InstrumentValue(display.refreshHz.value?.decimal(), "Hz", 46, true)
-                Column {
-                    Txt(display.logicalSize.text(), Type.Section)
-                    Caption(display.logicalDpi.text { "$it DPI" })
-                }
-            }
-            listOf(display.refreshHz, display.logicalSize, display.logicalDpi).filter { it.value == null }
-                .map { it.reason }.distinct().forEach { Caption(it) }
+            DisplayReadings(display)
             DisplayDivider()
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Glyph.Battery, color = palette.link)
-                Txt(battery.percent.text { "$it%" }, Type.Label)
-                Box(Modifier.weight(1f)) { battery.percent.value?.let { Meter(it / 100f) } }
-                Txt(battery.temperatureC.text { "${it.decimal()} °C" }, Type.Label)
-            }
-            if (battery.percent.value == null) Caption(battery.percent.reason)
-            if (battery.temperatureC.value == null) Caption(battery.temperatureC.reason)
+            BatteryReadings(battery)
         }
     }
     if (professional) {
@@ -86,6 +69,36 @@ internal fun Dashboard(
             ))
         }
     }
+}
+
+@Composable
+private fun DisplayReadings(source: StateFlow<DisplaySnapshot>) {
+    val display by source.pageState(numbers = true)
+    InstrumentHeader(Glyph.Screen, "当前显示")
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(22.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        InstrumentValue(display.refreshHz.value?.decimal(), "Hz", 46, true)
+        Column {
+            Txt(display.logicalSize.text(), Type.Section)
+            Caption(display.logicalDpi.text { "$it DPI" })
+        }
+    }
+    listOf(display.refreshHz, display.logicalSize, display.logicalDpi).filter { it.value == null }
+        .map { it.reason }.distinct().forEach { Caption(it) }
+}
+
+@Composable
+private fun BatteryReadings(source: StateFlow<BatterySnapshot>) {
+    val battery by source.pageState(numbers = true)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(Glyph.Battery, color = palette.link)
+        Txt(battery.percent.text { "$it%" }, Type.Label)
+        Box(Modifier.weight(1f)) { battery.percent.value?.let { Meter(it / 100f) } }
+        Txt(battery.temperatureC.text { "${it.decimal()} °C" }, Type.Label)
+    }
+    if (battery.percent.value == null) Caption(battery.percent.reason)
+    if (battery.temperatureC.value == null) Caption(battery.temperatureC.reason)
 }
 
 internal data class Shortcut(val glyph: Glyph, val label: String, val open: () -> Unit)
@@ -121,11 +134,12 @@ internal fun ShortcutGrid(items: List<Shortcut>) {
 
 @Composable
 private fun LiveInstruments(open: () -> Unit) {
-    val state by MonitorRuntime.state.collectAsState()
+    val state = monitorStatus()
+    val numbers = MonitorRuntime.state.pageState(numbers = true)
     val running = state.running
     Column(Modifier.fillMaxWidth().clickable(onClick = open).padding(Rhythm.inset), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        InstrumentHeader(Glyph.Pulse, if (running) "监测中  ·  " + elapsedLabel(state.seconds) else "进入性能监测")
-        if (running) LiveNumbers(state) else Caption(if (state.initializing) "正在启动" else "查看帧率、功耗与实时曲线")
+        InstrumentHeader(Glyph.Pulse, if (running) "监测中  ·  " + elapsedLabel(numbers.field { it.seconds }) else "进入性能监测")
+        if (running) LiveNumbers(numbers) else Caption(if (state.initializing) "正在启动" else "查看帧率、功耗与实时曲线")
     }
 }
 

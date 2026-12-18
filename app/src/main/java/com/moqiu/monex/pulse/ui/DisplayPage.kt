@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -32,7 +30,6 @@ internal fun DisplayPage(
     restore: DisplayRestore?,
     onRestore: (DisplayRestore?) -> Unit,
     openSchemes: () -> Unit,
-    onAnchor: (String, Float) -> Unit,
     rateState: RefreshRateState,
     rateAuthorized: Boolean,
     selectRate: (Float?) -> Unit,
@@ -46,11 +43,8 @@ internal fun DisplayPage(
     val range = densitySliderRange(display, targets.size, targets.matchedDpi)
     val ready = !targets.change.isEmpty && targets.issue == null && safety.canApplyDisplay() && !rateState.writing
 
-    Box(Modifier.onGloballyPositioned { onAnchor("displayStart", it.positionInRoot().y) }) {
-        RefreshRateCard(display, rateState, rateAuthorized, safety.busy || safety.recoveryRequired, selectRate)
-    }
-    Column(Modifier.onGloballyPositioned { onAnchor("resolution", it.positionInRoot().y) },
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    RefreshRateCard(display, rateState, rateAuthorized, safety.busy || safety.recoveryRequired, selectRate)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionTitle("分辨率与 DPI", if (safety.capability.canChangeSize) null else "只读预览")
         Panel {
             val changed = !targets.change.isEmpty

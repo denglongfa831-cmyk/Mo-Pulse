@@ -51,11 +51,49 @@ private val historyFilterSaver = listSaver<HistoryFilters, String>(
     restore = { HistoryFilters(it[0].ifEmpty { null }, it[1], it[2], it[3], it[4], it[5].toBoolean(), HistorySort.valueOf(it[6])) },
 )
 
+private fun filterHistory(history: List<CaptureItem>, filters: HistoryFilters, term: String): List<CaptureItem> {
+    val zone = ZoneId.systemDefault()
+    val dateStart = filters.firstDate
+    val dateEnd = filters.lastDate
+    val minSeconds = filters.minimum.toLongOrNull()
+    val maxSeconds = filters.maximum.toLongOrNull()
+    val group = history.filter { item ->
+        val day = if (dateStart != null || dateEnd != null || term.isNotEmpty())
+            Instant.ofEpochMilli(item.startedAt).atZone(zone).toLocalDate() else null
+        (term.isEmpty() || item.label.contains(term, true) || item.packageName?.contains(term, true) == true ||
+            item.title.contains(term, true) || item.notes.contains(term, true) ||
+            formattedTime(item.startedAt).contains(term, true) || day.toString().contains(term, true)) &&
+            (!filters.starred || item.favorite) && (filters.app == null || filters.app == item.packageName) &&
+            (dateStart == null || day?.isBefore(dateStart) == false) && (dateEnd == null || day?.isAfter(dateEnd) == false) &&
+            (minSeconds == null || item.durationMs / 1000 >= minSeconds) && (maxSeconds == null || item.durationMs / 1000 <= maxSeconds)
+    }
+    return when (filters.sort) {
+        HistorySort.Latest -> group
+        HistorySort.Oldest -> group.asReversed()
+        HistorySort.Duration -> group.sortedByDescending(CaptureItem::durationMs)
+        HistorySort.Fps -> group.sortedByDescending { it.averageFps ?: Double.NEGATIVE_INFINITY }
+        HistorySort.Watts -> group.sortedByDescending { it.averageWatts.takeIf { _ -> it.powerDirection == PowerDirection.Discharging } ?: Double.NEGATIVE_INFINITY }
+        HistorySort.Temperature -> group.sortedByDescending { it.maxTemp ?: Double.NEGATIVE_INFINITY }
+    }
+}
+
+@Composable
+private fun historyRows(history: List<CaptureItem>, filters: HistoryFilters, term: String): List<CaptureItem>? {
+    if (term.isEmpty() && filters == HistoryFilters()) return history
+    if (history.size <= 96) return remember(history, filters, term) { filterHistory(history, filters, term) }
+    // Never allow "select all" to operate on a previous query while filtering.
+    val result = remember(history, filters, term) { mutableStateOf<List<CaptureItem>?>(null) }
+    LaunchedEffect(result) {
+        result.value = withContext(Dispatchers.Default) { filterHistory(history, filters, term) }
+    }
+    return result.value
+}
+
 @Composable
 internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -> Unit, onOpen: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val history by CaptureRecorder.history.collectAsState()
+    val history by CaptureRecorder.history.pageState()
     var limit by rememberSaveable { mutableIntStateOf(24) }
     var query by rememberSaveable { mutableStateOf("") }
     var filters by rememberSaveable(stateSaver = historyFilterSaver) { mutableStateOf(HistoryFilters()) }
@@ -69,30 +107,15 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
     var export by remember { mutableStateOf<List<String>?>(null) }
     var confirm by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf(false) }
-    val visible = remember(history, filters, query) {
-        val term = query.trim()
-        val dateStart = filters.firstDate
-        val dateEnd = filters.lastDate
-        val minSeconds = filters.minimum.toLongOrNull()
-        val maxSeconds = filters.maximum.toLongOrNull()
-        val group = history.filter { item ->
-            val day = Instant.ofEpochMilli(item.startedAt).atZone(ZoneId.systemDefault()).toLocalDate()
-            (term.isBlank() || listOf(item.label, item.packageName, item.title, item.notes, formattedTime(item.startedAt), day.toString())
-                .any { it?.contains(term, ignoreCase = true) == true }) &&
-                (!filters.starred || item.favorite) && (filters.app == null || filters.app == item.packageName) &&
-                (dateStart == null || !day.isBefore(dateStart)) && (dateEnd == null || !day.isAfter(dateEnd)) &&
-                (minSeconds == null || item.durationMs / 1000 >= minSeconds) && (maxSeconds == null || item.durationMs / 1000 <= maxSeconds)
-        }
-        when (filters.sort) {
-            HistorySort.Latest -> group
-            HistorySort.Oldest -> group.asReversed()
-            HistorySort.Duration -> group.sortedByDescending(CaptureItem::durationMs)
-            HistorySort.Fps -> group.sortedByDescending { it.averageFps ?: Double.NEGATIVE_INFINITY }
-            HistorySort.Watts -> group.sortedByDescending { it.averageWatts.takeIf { _ -> it.powerDirection == PowerDirection.Discharging } ?: Double.NEGATIVE_INFINITY }
-            HistorySort.Temperature -> group.sortedByDescending { it.maxTemp ?: Double.NEGATIVE_INFINITY }
-        }
+    val rows = historyRows(history, filters, query.trim())
+    // Keep keyed rows mounted while a replacement is computed. Only a
+    // completed result may be used for bulk selection.
+    var previous by remember(history) { mutableStateOf(history) }
+    if (rows != null) SideEffect { previous = rows }
+    val visible = rows ?: previous
+    val chosen = remember(selected, history) {
+        if (selected.isEmpty()) emptySet() else selected.intersect(history.mapTo(HashSet(), CaptureItem::id))
     }
-    val chosen = selected.intersect(history.mapTo(HashSet(), CaptureItem::id))
     fun toggle(id: String) { select(if (id in selected) selected - id else selected + id) }
 
     val activePage = LocalPageActive.current
@@ -120,7 +143,7 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
         DisplayCard {
             Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 ReportTextButton(if (chosen.isEmpty()) "全选" else "取消选择",
-                    enabled = chosen.isNotEmpty() || visible.isNotEmpty()) {
+                    enabled = chosen.isNotEmpty() || !rows.isNullOrEmpty()) {
                     select(if (chosen.isEmpty()) visible.map(CaptureItem::id) else emptyList())
                 }
                 Spacer(Modifier.weight(1f))
@@ -129,7 +152,7 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
                 }
                 Box {
                     ReportMenu(actions, { actions = it }, 3, "批量操作", enabled = chosen.isNotEmpty()) {
-                        ReportRowAction("全选筛选结果", Glyph.Check, enabled = visible.isNotEmpty()) {
+                        ReportRowAction("全选筛选结果", Glyph.Check, enabled = !rows.isNullOrEmpty()) {
                             select(visible.map(CaptureItem::id))
                             actions = false
                         }
@@ -151,19 +174,22 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
             ReportTextButton("清除条件") { filters = HistoryFilters(); query = ""; limit = 24 }
         }
     }
-    if (visible.isEmpty()) Panel {
+    if (rows != null && visible.isEmpty()) Panel {
         if (history.isEmpty()) StatusLine(Glyph.Record, "暂无性能记录", "开始记录后切换到目标应用，结束后可在此查看报告。")
         else StatusLine(Glyph.Search, "没有匹配项", "更换关键词或清除筛选条件。")
     }
     // Keep each sampled surface bounded, including after loading more history.
     val dated = filters.sort == HistorySort.Latest || filters.sort == HistorySort.Oldest
-    visible.take(limit).forEachIndexed { index, item ->
-        val day = formattedTime(item.startedAt).substringBefore(' ')
-        if (dated && (index == 0 || day != formattedTime(visible[index - 1].startedAt).substringBefore(' '))) {
-            DisplaySectionTitle(day)
-        }
+    val zone = ZoneId.systemDefault()
+    var priorDay: String? = null
+    for (index in 0 until minOf(limit, visible.size)) {
+        val item = visible[index]
         key(item.id) {
-            HistoryRow(item, selecting, item.id in chosen, dated,
+            val timestamp = remember(item.startedAt, zone) { formattedTime(item.startedAt) }
+            val day = timestamp.substringBefore(' ')
+            if (dated && day != priorDay) DisplaySectionTitle(day)
+            priorDay = day
+            HistoryRow(item, selecting, item.id in chosen, dated, timestamp,
                 open = { if (selecting) toggle(item.id) else onOpen(item.id) },
                 hold = { selecting = true; toggle(item.id) })
         }
@@ -193,7 +219,7 @@ private fun HistoryFilterPage(
     var draft by rememberSaveable(stateSaver = historyFilterSaver) { mutableStateOf(original) }
     var chooseApp by remember { mutableStateOf(false) }
     var chooseSort by remember { mutableStateOf(false) }
-    val apps = history.filter { it.packageName != null }.distinctBy(CaptureItem::packageName)
+    val apps = remember(history) { history.filter { it.packageName != null }.distinctBy(CaptureItem::packageName) }
     val appLabel = apps.firstOrNull { it.packageName == draft.app }?.label ?: "全部应用"
     ReportDialog("筛选与排序", close) {
         DisplayCard {
@@ -265,7 +291,7 @@ internal fun ReportField(value: String, hint: String, maxLines: Int = 1, search:
 }
 
 @Composable
-private fun HistoryRow(item: CaptureItem, selecting: Boolean, selected: Boolean, dated: Boolean, open: () -> Unit, hold: () -> Unit) {
+private fun HistoryRow(item: CaptureItem, selecting: Boolean, selected: Boolean, dated: Boolean, timestamp: String, open: () -> Unit, hold: () -> Unit) {
     io.github.neoruaa.glasmio.glass.GlassSurface(
         modifier = Modifier.fillMaxWidth().semantics { if (selecting) this.selected = selected },
         shape = CardShape, onClick = open, onLongClick = hold,
@@ -276,7 +302,6 @@ private fun HistoryRow(item: CaptureItem, selecting: Boolean, selected: Boolean,
                 RecordedAppIcon(item.packageName, 36.dp)
                 Column(Modifier.weight(1f)) {
                     Txt(item.displayTitle, Type.Section, maxLines = 2)
-                    val timestamp = formattedTime(item.startedAt)
                     Caption(if (dated) timestamp.substringAfter(' ') else timestamp)
                 }
                 if (item.favorite) Icon(Glyph.Star, Modifier.size(18.dp), palette.link)
@@ -333,4 +358,4 @@ internal val CaptureItem.displayTitle get() = title.ifBlank { label }
 internal fun coverage(valid: Int, attempts: Int) = if (attempts > 0) "$valid / $attempts · ${(100.0 * valid / attempts).number(1)}%" else "—"
 private val datePattern = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm")
 internal fun formattedTime(epochMs: Long) = datePattern.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))
-private fun date(input: String): LocalDate? = runCatching { LocalDate.parse(input.trim()) }.getOrNull()
+private fun date(input: String): LocalDate? = if (input.isBlank()) null else runCatching { LocalDate.parse(input.trim()) }.getOrNull()
