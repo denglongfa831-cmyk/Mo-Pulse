@@ -12,6 +12,7 @@ data class Preferences(
     val mode: WorkMode = WorkMode.Normal,
     val theme: ThemeChoice = ThemeChoice.System,
     val glass: Boolean = true,
+    val glassDiffusion: Float = 0.5f,
 )
 
 class PulsePreferences(context: Context) {
@@ -22,9 +23,17 @@ class PulsePreferences(context: Context) {
             mode = WorkMode.entries.find { it.name == storage.getString("mode", "") } ?: WorkMode.Normal,
             theme = ThemeChoice.entries.find { it.name == storage.getString("theme", "") } ?: ThemeChoice.System,
             glass = storage.getBoolean("glass", true),
+            glassDiffusion = storage.getFloat("glass_diffusion", 0.5f).coerceIn(0f, 1f),
         )
     )
     val state = mutable.asStateFlow()
+
+    // 拖动滑杆时只更新内存状态实时预览，松手再 persist() 落盘，避免高频写盘卡顿。
+    fun updateTransient(transform: (Preferences) -> Preferences) {
+        mutable.value = transform(mutable.value)
+    }
+
+    fun persist() = update { it }
 
     fun update(transform: (Preferences) -> Preferences) {
         val value = transform(mutable.value)
@@ -33,6 +42,7 @@ class PulsePreferences(context: Context) {
             .putString("mode", value.mode.name)
             .putString("theme", value.theme.name)
             .putBoolean("glass", value.glass)
+            .putFloat("glass_diffusion", value.glassDiffusion.coerceIn(0f, 1f))
             .apply()
         mutable.value = value
     }

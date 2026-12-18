@@ -11,6 +11,9 @@ import androidx.core.content.ContextCompat
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.*
@@ -43,6 +46,7 @@ internal fun SettingsPage(
     onAppearance: () -> Unit,
     onAbout: () -> Unit,
     onGlass: () -> Unit,
+    onGlassPage: () -> Unit,
     onReset: () -> Unit,
     onSafety: () -> Unit,
     onOverlay: () -> Unit,
@@ -89,16 +93,15 @@ internal fun SettingsPage(
             trailingContent = if (canRenderOptics) ({
                 GlassToggle(preferences.glass, "液态玻璃效果", onChange = onGlass)
             }) else null,
+            onClick = onGlassPage,
         )
     }
     SettingsGroup("监测与快捷操作") {
         PreferenceRow(Glyph.Layers, "悬浮监视窗设置", separator = false, onClick = onOverlay)
         PreferenceRow(Glyph.Switch, "系统快捷磁贴", onClick = { tiles = true })
     }
-    SettingsGroup("安全与关于") {
-        PreferenceRow(Glyph.Lock, "显示安全保护", "15 秒", separator = false, onClick = onSafety)
-        PreferenceRow(Glyph.Back, "恢复默认设置", onClick = onReset)
-        PreferenceRow(Glyph.Info, "关于 MoPulse", onClick = onAbout)
+    SettingsGroup("关于") {
+        PreferenceRow(Glyph.Info, "关于 MoPulse", separator = false, onClick = onAbout)
     }
     if (tiles) DisplayModal("系统快捷磁贴", sheet = true, onDismiss = { tiles = false; tileResult = null }) { _ ->
         StatusLine(Glyph.Switch, "添加至控制中心", "磁贴会同步记录和窗口状态。")
@@ -263,4 +266,117 @@ internal fun BrandMark() {
         Modifier.size(44.dp).clip(ControlShape).background(palette.hero),
         contentAlignment = Alignment.Center,
     ) { Icon(Glyph.Pulse, Modifier.size(27.dp), palette.blueTint) }
+}
+
+// 液态玻璃透明度（扩散）调节页：预览卡 + 连续滑杆。
+// 滑杆不用 Glasmio 原版的磁吸档位（左/中/右容易卡住），全程连续跟手。
+@Composable
+internal fun GlassPage(value: Float, enabled: Boolean, onChange: (Float) -> Unit, onFinished: () -> Unit) {
+    var local by remember { mutableFloatStateOf(value) }
+    LaunchedEffect(value) { if (kotlin.math.abs(value - local) > 0.001f) local = value }
+    val percent = (local * 100).toInt()
+
+    // 预览：彩色背景上叠玻璃胶囊，拖动时实时看清透/雾面变化
+    Box(
+        Modifier.fillMaxWidth().height(210.dp).clip(LargeShape)
+            .background(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(Color(0xFF2E7CF6), Color(0xFF7B5CFF), Color(0xFFFF7A59), Color(0xFF2EC4B6)),
+                ),
+            ),
+    ) {
+        Column(
+            Modifier.fillMaxSize().padding(20.dp),
+            verticalArrangement = Arrangement.Bottom,
+        ) {
+            Txt("MoPulse", Type.Display, color = Color.White)
+            Spacer(Modifier.height(10.dp))
+            io.github.neoruaa.glasmio.glass.GlassSurface(Modifier.fillMaxWidth(), shape = Pill) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Glyph.Drop, Modifier.size(18.dp), Color.White)
+                    Spacer(Modifier.width(10.dp))
+                    Txt("液态玻璃预览", Type.Body, color = Color.White)
+                    Spacer(Modifier.weight(1f))
+                    Txt("$percent%", Type.Label, color = Color.White)
+                }
+            }
+        }
+    }
+
+    Panel {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Txt("玻璃透明度", Type.Body)
+                Caption(if (enabled) "左清透 · 右雾面，拖动实时生效" else "液态玻璃已关闭，开启后生效")
+            }
+            Txt("$percent%", Type.Metric, color = palette.accent)
+        }
+        SmoothGlassSlider(
+            value = local,
+            enabled = enabled,
+            onChange = { local = it; onChange(it) },
+            onFinished = onFinished,
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Caption("清透")
+            Caption("雾面")
+        }
+        Action("恢复默认 50%", Modifier.fillMaxWidth()) {
+            local = 0.5f; onChange(0.5f); onFinished()
+        }
+    }
+}
+
+@Composable
+private fun SmoothGlassSlider(
+    value: Float,
+    enabled: Boolean,
+    onChange: (Float) -> Unit,
+    onFinished: () -> Unit,
+) {
+    val trackColor = palette.stroke
+    val fillColor = if (enabled) palette.accent else palette.muted
+    Box(
+        Modifier.fillMaxWidth().height(44.dp)
+            .semantics { contentDescription = "玻璃透明度 ${(value * 100).toInt()}%" }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                val thumb = 30.dp.toPx()
+                fun fraction(x: Float): Float {
+                    val usable = (size.width - thumb).coerceAtLeast(1f)
+                    return ((x - thumb / 2f) / usable).coerceIn(0f, 1f)
+                }
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitPointerEvent().changes.firstOrNull { it.pressed } ?: continue
+                        down.consume()
+                        onChange(fraction(down.position.x))
+                        var up = false
+                        while (!up) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            change.consume()
+                            if (change.pressed) onChange(fraction(change.position.x)) else up = true
+                        }
+                        onFinished()
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(Modifier.fillMaxWidth().height(6.dp).clip(Pill).background(trackColor))
+        Box(
+            Modifier.fillMaxWidth(value.coerceIn(0f, 1f)).height(6.dp).clip(Pill).background(fillColor),
+        )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val offset = (maxWidth - 30.dp) * value.coerceIn(0f, 1f)
+            Box(
+                Modifier.offset(x = offset).size(width = 30.dp, height = 30.dp)
+                    .clip(Pill).background(Color.White),
+            )
+        }
+    }
 }

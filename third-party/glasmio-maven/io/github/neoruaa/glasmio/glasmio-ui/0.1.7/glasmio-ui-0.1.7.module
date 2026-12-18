@@ -1,0 +1,202 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "io.github.neoruaa.glasmio",
+    "module": "glasmio-ui",
+    "version": "0.1.7",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.6.0"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.compose",
+          "module": "compose-bom",
+          "version": {
+            "requires": "2026.09.00"
+          },
+          "attributes": {
+            "org.gradle.category": "platform"
+          },
+          "endorseStrictVersions": true
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui"
+        },
+        {
+          "group": "androidx.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.12.1"
+          }
+        },
+        {
+          "group": "androidx.compose.material3",
+          "module": "material3",
+          "version": {
+            "requires": "1.4.0"
+          }
+        },
+        {
+          "group": "io.github.neoruaa.glasmio",
+          "module": "glasmio-glass",
+          "version": {
+            "requires": "0.1.7"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "glasmio-ui-0.1.7.aar",
+          "url": "glasmio-ui-0.1.7.aar",
+          "size": 4463742,
+          "sha512": "a3a0daa37e0d0ccf4d84ac0b903b998314379a2bf415c4975f04bbab83634069f34b89a771b14ad6a3df8517fc86a2f395c905ab00c3e0f48282a1978f035a9e",
+          "sha256": "2ea33836c4e95197d641f0080d7588163bfea453acd1ebf4a79536dcef84baac",
+          "sha1": "11ff57e0c3ecf575b2ffe31b72846e4c41044cd4",
+          "md5": "82ef3f59b428adc473108ba83a8b1c98"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.activity",
+          "module": "activity-compose",
+          "version": {
+            "requires": "1.13.0"
+          }
+        },
+        {
+          "group": "sh.calvin.reorderable",
+          "module": "reorderable",
+          "version": {
+            "requires": "3.1.0"
+          }
+        },
+        {
+          "group": "androidx.compose",
+          "module": "compose-bom",
+          "version": {
+            "requires": "2026.09.00"
+          },
+          "attributes": {
+            "org.gradle.category": "platform"
+          },
+          "endorseStrictVersions": true
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui"
+        },
+        {
+          "group": "androidx.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.12.1"
+          }
+        },
+        {
+          "group": "androidx.compose.material3",
+          "module": "material3",
+          "version": {
+            "requires": "1.4.0"
+          }
+        },
+        {
+          "group": "io.github.neoruaa.glasmio",
+          "module": "glasmio-glass",
+          "version": {
+            "requires": "0.1.7"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "glasmio-ui-0.1.7.aar",
+          "url": "glasmio-ui-0.1.7.aar",
+          "size": 4463742,
+          "sha512": "a3a0daa37e0d0ccf4d84ac0b903b998314379a2bf415c4975f04bbab83634069f34b89a771b14ad6a3df8517fc86a2f395c905ab00c3e0f48282a1978f035a9e",
+          "sha256": "2ea33836c4e95197d641f0080d7588163bfea453acd1ebf4a79536dcef84baac",
+          "sha1": "11ff57e0c3ecf575b2ffe31b72846e4c41044cd4",
+          "md5": "82ef3f59b428adc473108ba83a8b1c98"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "glasmio-ui-0.1.7-sources.jar",
+          "url": "glasmio-ui-0.1.7-sources.jar",
+          "size": 264930,
+          "sha512": "3a841dc1b0404378f56836868c90091f721242e0b54b3a86840d540a2f1699c3c129175f2ad12535b4d3f41f3337220e8fb04b08403923febb6cf2b9944a3454",
+          "sha256": "4ba7125672fc22fb422165fdb4dd60a5d2312cf0773f975444bb43c72ab091b5",
+          "sha1": "35d40d3b68002a4b04ec26ebbb201cd6d9baeff0",
+          "md5": "fe26884f7687fb9546ecfffcf0fc7c11"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseJavaDocPublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "javadoc",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "glasmio-ui-0.1.7-javadoc.jar",
+          "url": "glasmio-ui-0.1.7-javadoc.jar",
+          "size": 775870,
+          "sha512": "085f41facd2a7787f04ae777712ee24d33fbc00b12f6ebac49511c6c052265dbabec78a14f01a07447e29f637667af78ae2551e7b7656f85967830b1bb3a97c9",
+          "sha256": "225fc2a15245a2660ba833b5b32e7176130727b856cd80de8dd4c782af9927cd",
+          "sha1": "931e836e92e24ec51d8a96b67b4eda8b01f8f6cc",
+          "md5": "df5ca509e6460ae6d0894a4b2aa81688"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,192 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "io.github.neoruaa.glasmio",
+    "module": "glasmio-icons",
+    "version": "0.1.7",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.6.0"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.compose",
+          "module": "compose-bom",
+          "version": {
+            "requires": "2026.09.00"
+          },
+          "attributes": {
+            "org.gradle.category": "platform"
+          },
+          "endorseStrictVersions": true
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui"
+        },
+        {
+          "group": "androidx.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.12.1"
+          }
+        },
+        {
+          "group": "androidx.compose.material3",
+          "module": "material3",
+          "version": {
+            "requires": "1.4.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "glasmio-icons-0.1.7.aar",
+          "url": "glasmio-icons-0.1.7.aar",
+          "size": 74915159,
+          "sha512": "33df4281d25742734456be28ae2717fd1823f653c1a82e5ef1334f3291eb98f283e7e0c5980e06dca126c0a408e03ecad5de90783a9f640c1f618ab0ddd69b30",
+          "sha256": "3990a254b8830e3d9397765680dd999996c9138444040908cfb63a5c6ed7d2bc",
+          "sha1": "3c82ec773d09a314b7061997376052577684872b",
+          "md5": "e23ecafa2c6a2c2e36e3ac985519cbca"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.compose.material",
+          "module": "material-icons-extended"
+        },
+        {
+          "group": "io.github.nevodev",
+          "module": "sfcompose",
+          "version": {
+            "strictly": "[0.1.2]",
+            "requires": "[0.1.2]"
+          },
+          "excludes": [
+            {
+              "group": "androidx.compose",
+              "module": "compose-bom"
+            }
+          ]
+        },
+        {
+          "group": "androidx.compose",
+          "module": "compose-bom",
+          "version": {
+            "requires": "2026.09.00"
+          },
+          "attributes": {
+            "org.gradle.category": "platform"
+          },
+          "endorseStrictVersions": true
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui"
+        },
+        {
+          "group": "androidx.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.12.1"
+          }
+        },
+        {
+          "group": "androidx.compose.material3",
+          "module": "material3",
+          "version": {
+            "requires": "1.4.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "glasmio-icons-0.1.7.aar",
+          "url": "glasmio-icons-0.1.7.aar",
+          "size": 74915159,
+          "sha512": "33df4281d25742734456be28ae2717fd1823f653c1a82e5ef1334f3291eb98f283e7e0c5980e06dca126c0a408e03ecad5de90783a9f640c1f618ab0ddd69b30",
+          "sha256": "3990a254b8830e3d9397765680dd999996c9138444040908cfb63a5c6ed7d2bc",
+          "sha1": "3c82ec773d09a314b7061997376052577684872b",
+          "md5": "e23ecafa2c6a2c2e36e3ac985519cbca"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "glasmio-icons-0.1.7-sources.jar",
+          "url": "glasmio-icons-0.1.7-sources.jar",
+          "size": 85402,
+          "sha512": "2c642a588df61dd9a5f1462b087bb455e7c3e552b0b5cc207443f676ede8bf935c6114c1875349b724426bb0c58fabeda1303b99059419c5160a19e25413b415",
+          "sha256": "aa1be6cc34b6ad6d7437aa96cb92ad1fa9d108b14dc1ad7e7a6428a63bf985b1",
+          "sha1": "731946ba910076848737a97bc215ddcd7a999f81",
+          "md5": "6ece2bb3a7860e2e164738852de1ba8e"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseJavaDocPublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "javadoc",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "glasmio-icons-0.1.7-javadoc.jar",
+          "url": "glasmio-icons-0.1.7-javadoc.jar",
+          "size": 450173,
+          "sha512": "d219d5d03c1bd6eac27d9000205376fe0a8ba62088c6eef4837633eb40ec3a4704f5e271a83155c6fbf744fbd5305cb904226cbc3cd19bf0d3d6e921348d8f0e",
+          "sha256": "0cab038ada73abc942a47d4bc068850e9010838611cd20a2f3cc823f465978b8",
+          "sha1": "1326045c36ab3e97b900104c91c61a548c65add5",
+          "md5": "6841ccd2a95c5b742e18333a0934f59d"
+        }
+      ]
+    }
+  ]
+}

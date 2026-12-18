@@ -53,7 +53,7 @@ internal enum class Tab(val label: String, val icon: SfSymbol) {
 }
 
 private enum class Route(val label: String) {
-    Main(""), Settings("设置"), Permission("权限管理"), About("详情说明"), License("开源许可证"), Safety("显示安全保护"), Schemes("我的显示方案"), Overlay("悬浮监视窗"), Hud("悬浮监视窗设置"), Chart("性能曲线"), MonitorDetails("详细参数"), RecordDetail("性能报告"),
+    Main(""), Settings("设置"), Permission("权限管理"), About("详情说明"), License("开源许可证"), Safety("显示安全保护"), Schemes("我的显示方案"), Overlay("悬浮监视窗"), Hud("悬浮监视窗设置"), Glass("液态玻璃效果"), Chart("性能曲线"), MonitorDetails("详细参数"), RecordDetail("性能报告"),
 }
 
 private enum class Modal { Appearance, Reset }
@@ -157,7 +157,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
     }
     LaunchedEffect(rootKey) { motion.navigate(rootKey) }
 
-    PulseTheme(dark, optical, pageCapture) {
+    PulseTheme(dark, optical, pageCapture, glassDiffusion = preferences.glassDiffusion) {
         Box(Modifier.fillMaxSize()) {
             // Only root-level sheets need a capture of the entire stage. Page
             // controls and the bar have closer, independent sources.
@@ -272,9 +272,16 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                         onAppearance = { modal = Modal.Appearance },
                                         onAbout = { route = Route.About },
                                         onGlass = { stored.update { it.copy(glass = !it.glass) } },
+                                        onGlassPage = { route = Route.Glass },
                                         onReset = { modal = Modal.Reset },
                                         onSafety = { route = Route.Safety },
                                         onOverlay = { overlayParent = Route.Settings; route = Route.Overlay },
+                                    )
+                                    Route.Glass.name -> GlassPage(
+                                        value = preferences.glassDiffusion,
+                                        enabled = preferences.glass && opticsSupported,
+                                        onChange = { v -> stored.updateTransient { it.copy(glassDiffusion = v) } },
+                                        onFinished = { stored.persist() },
                                     )
                                     Route.Safety.name -> DisplaySafetyPage(safety, controls::recover)
                                     Route.Permission.name -> PermissionPage(mode, permissions, {

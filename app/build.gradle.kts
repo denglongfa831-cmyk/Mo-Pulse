@@ -12,8 +12,8 @@ android {
         applicationId = "com.moqiu.monex.pulse"
         minSdk = 33
         targetSdk = 37
-        versionCode = 207
-        versionName = "2.0.7"
+        versionCode = 208
+        versionName = "2.0.8"
     }
 
     buildFeatures {
@@ -63,8 +63,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.foundation:foundation:1.12.1")
-    implementation("io.github.neoruaa.glasmio:glasmio-scaffold:0.1.6")
-    implementation("io.github.neoruaa.glasmio:glasmio-preference:0.1.6")
+    implementation("io.github.neoruaa.glasmio:glasmio-scaffold:0.1.7")
+    implementation("io.github.neoruaa.glasmio:glasmio-preference:0.1.7")
     implementation("io.github.kyant0:shapes:1.2.1")
     implementation("com.github.topjohnwu.libsu:core:6.0.0")
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")

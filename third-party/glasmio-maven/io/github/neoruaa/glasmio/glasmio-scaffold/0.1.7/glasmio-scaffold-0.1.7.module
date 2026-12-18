@@ -1,0 +1,244 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "io.github.neoruaa.glasmio",
+    "module": "glasmio-scaffold",
+    "version": "0.1.7",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.6.0"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.compose",
+          "module": "compose-bom",
+          "version": {
+            "requires": "2026.09.00"
+          },
+          "attributes": {
+            "org.gradle.category": "platform"
+          },
+          "endorseStrictVersions": true
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui"
+        },
+        {
+          "group": "androidx.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.12.1"
+          }
+        },
+        {
+          "group": "androidx.compose.material3",
+          "module": "material3",
+          "version": {
+            "requires": "1.4.0"
+          }
+        },
+        {
+          "group": "io.github.neoruaa.glasmio",
+          "module": "glasmio-ui",
+          "version": {
+            "requires": "0.1.7"
+          }
+        },
+        {
+          "group": "androidx.navigation3",
+          "module": "navigation3-runtime",
+          "version": {
+            "requires": "1.2.0"
+          }
+        },
+        {
+          "group": "androidx.navigationevent",
+          "module": "navigationevent-compose",
+          "version": {
+            "requires": "1.1.2"
+          }
+        },
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-navigation3-ui-android",
+          "version": {
+            "requires": "0.9.3"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "glasmio-scaffold-0.1.7.aar",
+          "url": "glasmio-scaffold-0.1.7.aar",
+          "size": 781465,
+          "sha512": "1b55553840f71ec1606d3ab3344494a0066c11595c2a179e7ac39320fcd5053a36e407806e888c669ac39c2f95055189351d4a18da0712aa7e302b51d95baae8",
+          "sha256": "45b2f97211fe4908fcf1c26a42ec6a9c4c1e09cde908820b7ebde57a2cf06961",
+          "sha1": "b7438d0e84f1bb0f81349a2dffc35b23e41996b5",
+          "md5": "3e2d9cb354dfd09fd783e9a2e82c84f0"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-ui-android",
+          "version": {
+            "requires": "0.9.3"
+          }
+        },
+        {
+          "group": "androidx.activity",
+          "module": "activity-compose",
+          "version": {
+            "requires": "1.13.0"
+          }
+        },
+        {
+          "group": "androidx.compose",
+          "module": "compose-bom",
+          "version": {
+            "requires": "2026.09.00"
+          },
+          "attributes": {
+            "org.gradle.category": "platform"
+          },
+          "endorseStrictVersions": true
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui"
+        },
+        {
+          "group": "androidx.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.12.1"
+          }
+        },
+        {
+          "group": "androidx.compose.material3",
+          "module": "material3",
+          "version": {
+            "requires": "1.4.0"
+          }
+        },
+        {
+          "group": "io.github.neoruaa.glasmio",
+          "module": "glasmio-ui",
+          "version": {
+            "requires": "0.1.7"
+          }
+        },
+        {
+          "group": "androidx.navigation3",
+          "module": "navigation3-runtime",
+          "version": {
+            "requires": "1.2.0"
+          }
+        },
+        {
+          "group": "androidx.navigationevent",
+          "module": "navigationevent-compose",
+          "version": {
+            "requires": "1.1.2"
+          }
+        },
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-navigation3-ui-android",
+          "version": {
+            "requires": "0.9.3"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "glasmio-scaffold-0.1.7.aar",
+          "url": "glasmio-scaffold-0.1.7.aar",
+          "size": 781465,
+          "sha512": "1b55553840f71ec1606d3ab3344494a0066c11595c2a179e7ac39320fcd5053a36e407806e888c669ac39c2f95055189351d4a18da0712aa7e302b51d95baae8",
+          "sha256": "45b2f97211fe4908fcf1c26a42ec6a9c4c1e09cde908820b7ebde57a2cf06961",
+          "sha1": "b7438d0e84f1bb0f81349a2dffc35b23e41996b5",
+          "md5": "3e2d9cb354dfd09fd783e9a2e82c84f0"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "glasmio-scaffold-0.1.7-sources.jar",
+          "url": "glasmio-scaffold-0.1.7-sources.jar",
+          "size": 110777,
+          "sha512": "8752e8fa9b3696cc5f565f7f84e827ec55b30e75994fdafef2f329120bb2ec767436d3a9da5ff72c5686684de020dd3247d62b22e8fc5ff71a16b3f993c14a1a",
+          "sha256": "80a82d5f47b84fcc323ae759500f616731a1afc52a5e67ad20aa87549f671d41",
+          "sha1": "7f3839bea62ec32882124c84944bbb60e49c3774",
+          "md5": "c4c0a7e72f1388e5dfa5d9ba59f88d09"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseJavaDocPublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "javadoc",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "glasmio-scaffold-0.1.7-javadoc.jar",
+          "url": "glasmio-scaffold-0.1.7-javadoc.jar",
+          "size": 611770,
+          "sha512": "ca9ac22feec175d72902f5458bcb1f1533fc451cf6cc1781972f437c8381b86a564cc2408aea789830c811b03d6705b01116231ca909dc6ddcbbb84249c740f2",
+          "sha256": "03ca86bda673520e6478a8ffd31089bdee6424659de11b88a6da20cf4b44d7c3",
+          "sha1": "d555d01d96a7533a74cd7829c7dad00a53284462",
+          "md5": "332b07245144d09469e7e6aa3fd649e8"
+        }
+      ]
+    }
+  ]
+}

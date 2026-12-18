@@ -1,0 +1,188 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "io.github.neoruaa.glasmio",
+    "module": "glasmio-core",
+    "version": "0.1.7",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.6.0"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.compose",
+          "module": "compose-bom",
+          "version": {
+            "requires": "2026.09.00"
+          },
+          "attributes": {
+            "org.gradle.category": "platform"
+          },
+          "endorseStrictVersions": true
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui"
+        },
+        {
+          "group": "androidx.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.12.1"
+          }
+        },
+        {
+          "group": "androidx.compose.material3",
+          "module": "material3",
+          "version": {
+            "requires": "1.4.0"
+          }
+        },
+        {
+          "group": "io.github.kyant0",
+          "module": "capsule",
+          "version": {
+            "requires": "2.1.3"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "glasmio-core-0.1.7.aar",
+          "url": "glasmio-core-0.1.7.aar",
+          "size": 78007,
+          "sha512": "86c3185f1380fc2d7cba2de5566376de8e2ab9f6a7a5a187938f1168b64334302e76dad80da309a95cd7ac088714d1eb679c5e6c16ccac581ced2da07e8a50f2",
+          "sha256": "ddc07cc79a0a2666f0a1791e2532a5453aac9f96cea548f899f252b7f230a3ee",
+          "sha1": "8a9f48435e28c2dfc855f6338c820a1e0f2e5152",
+          "md5": "ed73523518001eea2007e6f2b1130f7f"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.compose",
+          "module": "compose-bom",
+          "version": {
+            "requires": "2026.09.00"
+          },
+          "attributes": {
+            "org.gradle.category": "platform"
+          },
+          "endorseStrictVersions": true
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui"
+        },
+        {
+          "group": "androidx.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.12.1"
+          }
+        },
+        {
+          "group": "androidx.compose.material3",
+          "module": "material3",
+          "version": {
+            "requires": "1.4.0"
+          }
+        },
+        {
+          "group": "io.github.kyant0",
+          "module": "capsule",
+          "version": {
+            "requires": "2.1.3"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "glasmio-core-0.1.7.aar",
+          "url": "glasmio-core-0.1.7.aar",
+          "size": 78007,
+          "sha512": "86c3185f1380fc2d7cba2de5566376de8e2ab9f6a7a5a187938f1168b64334302e76dad80da309a95cd7ac088714d1eb679c5e6c16ccac581ced2da07e8a50f2",
+          "sha256": "ddc07cc79a0a2666f0a1791e2532a5453aac9f96cea548f899f252b7f230a3ee",
+          "sha1": "8a9f48435e28c2dfc855f6338c820a1e0f2e5152",
+          "md5": "ed73523518001eea2007e6f2b1130f7f"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "glasmio-core-0.1.7-sources.jar",
+          "url": "glasmio-core-0.1.7-sources.jar",
+          "size": 22983,
+          "sha512": "0b4fea5a7566765b958317d00d991522bb4a46351e8d6b69ab92adc1adb7ee55ff000f52aed246ebd84fd77ef5df4184085988167da29c4b8bdd6555db4a7d11",
+          "sha256": "9f37d266cc632288955227fe9bf17130518c508b29eac6c66f64af5180547400",
+          "sha1": "0d6e320128c3558f2d5b0bee97340262c9155bdc",
+          "md5": "a5bcd42cb42756cbc2920330268a089c"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseJavaDocPublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "javadoc",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "glasmio-core-0.1.7-javadoc.jar",
+          "url": "glasmio-core-0.1.7-javadoc.jar",
+          "size": 507702,
+          "sha512": "7a86739fe89ea775d5976257b81d89712dcda6123998ac6894656e634dda6ac6aec193f844c029d34bf8b0fd13c4c4d82c5ef09e6d622d58d0d8363f9287c610",
+          "sha256": "8d0636342b4599163e11d8a7c55a891d48e5e96950df1a7dc611e7afdb3c85da",
+          "sha1": "2095cb4befdf9379adca9a2957e3e6b709ae89ce",
+          "md5": "a8be97683ae0c1d9dd06841c9c7b3fb6"
+        }
+      ]
+    }
+  ]
+}
