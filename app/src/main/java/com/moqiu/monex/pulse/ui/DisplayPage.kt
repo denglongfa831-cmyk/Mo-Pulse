@@ -51,7 +51,7 @@ internal fun DisplayPage(
     }
     Column(Modifier.onGloballyPositioned { onAnchor("resolution", it.positionInRoot().y) },
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SectionTitle("分辨率与 DPI", if (safety.capability.canChangeSize) "需确认" else "只读预览")
+        SectionTitle("分辨率与 DPI", if (safety.capability.canChangeSize) null else "只读预览")
         Panel {
             val changed = !targets.change.isEmpty
             val currentSize = display.naturalLogicalSize?.toString() ?: "不可用"

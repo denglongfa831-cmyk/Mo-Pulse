@@ -56,7 +56,7 @@ internal fun RefreshRateCard(
     }
     DisplayCard {
         Column(Modifier.padding(Rhythm.inset), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionTitle("实时刷新率", if (authorized) "点选即请求切换" else "只读")
+            SectionTitle("实时刷新率", if (authorized) null else "只读")
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 InstrumentValue(actual?.decimal(), "Hz", 40, true)
