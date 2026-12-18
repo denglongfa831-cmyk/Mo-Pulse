@@ -110,4 +110,59 @@ class SmartRecordingTest {
         }
         assertEquals("sys.home", view("sys.home/.Home").smartForeground(own)?.packageName)
     }
+
+    @Test fun delaySurvivesPanelsAndTaskChangesAndLimitStartsAtCreation() {
+        val config = settings.copy(startDelaySeconds = 15, limitSeconds = 5)
+        assertEquals(keep, logic.decide(config, idle, 100, a))
+        for (title in listOf("NotificationShade", "chat.app/.Chat", "game.king/.Main")) {
+            val view = foregroundSnapshot("mCurrentFocus=Window{1 u0 $title}", listOf("Window{2 u0 $title} freeform"))
+            assertNull(view.smartForeground("app.pulse"))
+            assertEquals(keep, logic.decide(config, idle, 10000, view.smartForeground("app.pulse")))
+        }
+        assertEquals(keep, logic.decide(config, idle, 15099, a))
+        assertEquals(keep, logic.decide(config, idle, 15100))
+        val rebuilt = a.copy(task = 9)
+        assertEquals(SmartAction(start = rebuilt), logic.decide(config, idle, 15101, rebuilt))
+        val capture = active.copy(startedAt = 15101, limitSeconds = config.limitSeconds)
+        assertFalse(capture.expired(20100))
+        assertTrue(capture.expired(20101))
+    }
+
+    @Test fun realExitRestartsEvenWithoutAutoSave() {
+        val config = settings.copy(startDelaySeconds = 30, saveOnExit = false)
+        assertEquals(keep, logic.decide(config, idle, 0, a))
+        assertEquals(keep, logic.decide(config, idle, 29000, home))
+        assertFalse(logic.waiting)
+        assertEquals(keep, logic.decide(config, idle, 30000, a))
+        assertEquals(keep, logic.decide(config, idle, 59999, a))
+        assertEquals(SmartAction(start = a), logic.decide(config, idle, 60000, a))
+    }
+
+    @Test fun switchUsesOwnDelayFromEitherPendingOrActiveSession() {
+        val config = settings.copy(startDelaySeconds = 60, appStartDelays = mapOf(b.packageName to 73L))
+        assertEquals(keep, logic.decide(config, idle, 0, a))
+        assertEquals(keep, logic.decide(config, idle, 59000, b))
+        assertEquals(keep, logic.decide(config, idle, 131999, b))
+        assertEquals(SmartAction(start = b), logic.decide(config, idle, 132000, b))
+        assertEquals(finish, logic.decide(config, active.copy(pinned = b), 150000, a))
+        assertEquals(keep, logic.decide(config, idle, 209999, a))
+        assertEquals(SmartAction(start = a), logic.decide(config, idle, 210000, a))
+        val immediate = config.copy(appStartDelays = mapOf(b.packageName to 0L))
+        assertEquals(SmartAction(true, b), logic.decide(immediate, active, 210001, b))
+    }
+
+    @Test fun manualDisableAndRemovalDiscardCountdown() {
+        val config = settings.copy(startDelaySeconds = 15)
+        for ((change, state) in listOf(
+            config to active.copy(smart = false),
+            config.copy(enabled = false) to idle,
+            config.copy(packages = setOf(b.packageName)) to idle,
+        )) {
+            assertEquals(keep, logic.decide(config, idle, 0, a))
+            assertEquals(keep, logic.decide(change, state, 1000))
+            assertFalse(logic.waiting)
+            assertEquals(keep, logic.decide(config, idle, 15000, a))
+            assertEquals(SmartAction(start = a), logic.decide(config, idle, 30000, a))
+        }
+    }
 }

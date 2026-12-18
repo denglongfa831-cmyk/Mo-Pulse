@@ -60,19 +60,17 @@ internal data class ForegroundSnapshot(
         return app
     }
 
-    fun classify(target: String, own: String, guarded: Boolean = true): SamplingState {
+    fun classify(target: String, own: String): SamplingState {
         if (panelFocused(own)) return SamplingState.Interference
         val app = live(own)
         if (app != null && app.packageName != target) return SamplingState.Interference
         if (!focusKnown) return SamplingState.Uncertain
-        if (guarded) {
-            if (!windowsKnown) return SamplingState.Uncertain
-            for (window in visible) {
-                if (window.isPulseWindow() || layerBelongsTo(window, own) || layerBelongsTo(window, target)) continue
-                if (floating.containsMatchIn(window) ||
-                    (panel.containsMatchIn(window) && window.contains("onscreen=true")))
-                    return SamplingState.Interference
-            }
+        if (!windowsKnown) return SamplingState.Uncertain
+        for (window in visible) {
+            if (window.isPulseWindow() || layerBelongsTo(window, own) || layerBelongsTo(window, target)) continue
+            if (floating.containsMatchIn(window) ||
+                (panel.containsMatchIn(window) && window.contains("onscreen=true")))
+                return SamplingState.Interference
         }
         val confirmed = owner == target || overlay(own) || focusTitle.isBlank()
         return if (confirmed && app?.packageName == target) SamplingState.Clear else SamplingState.Uncertain
@@ -146,9 +144,9 @@ internal class SamplingTimeline {
 internal data class CaptureDecision(val pinned: ForegroundApp?, val state: SamplingState)
 
 internal fun ForegroundSnapshot.decide(
-    pinned: ForegroundApp?, own: String, home: String?, external: Boolean, guarded: Boolean,
+    pinned: ForegroundApp?, own: String, home: String?, external: Boolean,
 ): CaptureDecision {
     val target = pinned ?: candidate(own, home, external)
-    val state = target?.let { classify(it.packageName, own, guarded) } ?: SamplingState.Uncertain
+    val state = target?.let { classify(it.packageName, own) } ?: SamplingState.Uncertain
     return CaptureDecision(target, state)
 }

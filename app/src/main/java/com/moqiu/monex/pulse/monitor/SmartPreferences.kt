@@ -7,6 +7,11 @@ import kotlinx.coroutines.flow.asStateFlow
 internal class SmartPreferences private constructor(context: Context) {
     private val store = context.getSharedPreferences("smart_recording", Context.MODE_PRIVATE)
     private val mutable = MutableStateFlow(SmartSettings(
+        startDelaySeconds = store.getLong("startDelay", 0).coerceIn(0, 599999),
+        appStartDelays = store.getStringSet("appStartDelays", emptySet()).orEmpty().mapNotNull { entry ->
+            val seconds = entry.substringAfter(':', "").toLongOrNull() ?: return@mapNotNull null
+            if (seconds in 0L..599999L) entry.substringBefore(':') to seconds else null
+        }.toMap(),
         enabled = store.getBoolean("enabled", false),
         packages = store.getStringSet("packages", emptySet()).orEmpty().toSet(),
         saveOnExit = store.getBoolean("save", true),
@@ -22,8 +27,11 @@ internal class SmartPreferences private constructor(context: Context) {
 
     @Synchronized
     fun update(change: (SmartSettings) -> SmartSettings) {
-        val next = change(mutable.value)
+        val changed = change(mutable.value)
+        val next = changed.copy(appStartDelays = changed.appStartDelays.filterKeys { it in changed.packages })
         store.edit().putBoolean("enabled", next.enabled).putStringSet("packages", next.packages)
+            .putLong("startDelay", next.startDelaySeconds)
+            .putStringSet("appStartDelays", next.appStartDelays.map { (pkg, seconds) -> "$pkg:$seconds" }.toSet())
             .putBoolean("save", next.saveOnExit).putLong("delay", next.delaySeconds)
             .putLong("limit", next.limitSeconds ?: 0).apply()
         mutable.value = next

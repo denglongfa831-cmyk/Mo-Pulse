@@ -41,12 +41,8 @@ internal fun Context.homePackage(): String? {
         ?.activityInfo?.packageName
 }
 
-internal fun samplingPreferences(context: Context) =
-    context.getSharedPreferences("sampling", Context.MODE_PRIVATE)
-
 internal data class CaptureState(
     val smart: Boolean = false,
-    val guarded: Boolean = false,
     val pinned: ForegroundApp? = null,
     val session: String? = null,
     val owner: String? = null,
@@ -108,7 +104,9 @@ internal object CaptureRecorder {
         Unit
     }
 
-    private lateinit var automation: SmartRecording
+    @Volatile private lateinit var automation: SmartRecording
+    private var automationOwner: String? = null
+    val waitingForStart get() = ::automation.isInitialized && automation.waiting
 
     // Focus, deadlines and manual controls all act on the same writer. Never queue a
     // delayed stop against a package alone, since its next session may already exist.
@@ -119,7 +117,10 @@ internal object CaptureRecorder {
         val current = mutable.value
         if (current.active && current.owner != owner) return@withContext
         val prefs = SmartPreferences.get(context)
-        if (!::automation.isInitialized) automation = prefs.recordingPolicy()
+        if (automationOwner != owner) {
+            automation = prefs.recordingPolicy()
+            automationOwner = owner
+        }
         val settings = prefs.state.value
         val action = automation.decide(settings, current, at, foreground)
         if (action.finish) finish(false)
@@ -142,6 +143,7 @@ internal object CaptureRecorder {
             if (!mutable.value.smart || mutable.value.owner != owner) return@withContext
             finish(false, suppress = true)
         }
+        if (::automation.isInitialized) automation.cancelStart()
         create(context, owner, external, limitSeconds, prior, smart = false)
     }
 
@@ -154,7 +156,6 @@ internal object CaptureRecorder {
             initialize(context)
             val id = UUID.randomUUID().toString()
             val time = elapsedMs()
-            val guarded = samplingPreferences(context).getBoolean("guard", true)
             storage.create(id, time, CaptureEnvironment.read(context))
             val label = initial?.let { app ->
                 runCatching {
@@ -170,7 +171,7 @@ internal object CaptureRecorder {
             lastClockWrite = time
             lastTemperatureNs = null
             lastVoltageNs = null
-            mutable.value = CaptureState(smart = smart, guarded = guarded, external = external, session = id, owner = owner,
+            mutable.value = CaptureState(smart = smart, external = external, session = id, owner = owner,
                 startedAt = time, limitSeconds = limitSeconds, pinned = initial, label = label)
         }.onFailure(::report)
     }
@@ -178,7 +179,7 @@ internal object CaptureRecorder {
     suspend fun observe(capture: CaptureState, view: ForegroundSnapshot, own: String, home: String?, name: String?, at: Long) {
         write(capture.session) { current, id ->
             if (current.expired(at / 1_000_000L) || at <= gate.confirmed) return@write
-            val decision = view.decide(current.pinned, own, home, current.external, current.guarded)
+            val decision = view.decide(current.pinned, own, home, current.external)
             if (current.pinned == null && decision.pinned != null) {
                 val app = decision.pinned
                 storage.pin(id, app.packageName, name)

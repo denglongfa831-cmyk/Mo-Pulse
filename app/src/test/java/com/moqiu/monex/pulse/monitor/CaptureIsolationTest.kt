@@ -20,41 +20,39 @@ class CaptureIsolationTest {
         frameTimestampsNs = listOf(at), frameElapsedOffsetNs = 0, powerAtNs = at,
     )
 
-    @Test fun liveFollowsThreeAppsWhileCaptureNeverRepinsWithEitherPreference() {
-        for (guarded in listOf(true, false)) {
-            var pin: ForegroundApp? = null
-            val timeline = SamplingTimeline()
-            val live = MonitorContinuity()
-            val accepted = mutableListOf<Double>()
-            val packages = listOf(game, other, chat, game)
-            for ((i, pkg) in packages.withIndex()) {
-                val view = view(pkg, if (i == 3) ".Rebuilt" else ".Main")
-                val decision = view.decide(pin, own, home, true, guarded)
-                pin = decision.pinned
-                assertEquals(game, pin?.packageName)
-                assertEquals(if (pkg == game) SamplingState.Clear else SamplingState.Interference, decision.state)
-                val at = second * (i + 1)
-                timeline.add(SamplingMark(at, decision.state))
-                val app = view.live(own)
-                val fps = listOf(60.0, 120.0, 30.0, 48.0)[i]
-                live.frames(FramePulse(target = app), at)
-                assertNull(live.visible(at).first.stats.liveFps)
-                live.frames(FramePulse(target = app, stats = FrameStats(liveFps = fps)), at + 1)
-                assertEquals(pkg, live.visible(at + 1).first.target?.packageName)
-                assertEquals(fps, live.visible(at + 1).first.stats.liveFps!!, 0.0)
-                val reading = sample(pkg, at + second / 2, if (pkg == game) 4.0 else 12.0)
-                    .copy(frameIntervalsMs = listOf((1000 / fps).toFloat()))
-                val result = timeline.filterSample(pin?.packageName, reading)
-                if (result.batteryMask and MASK_WATTS == 0) assertEquals(4.0, reading.watts!!, 0.0)
-                assertEquals(pkg == game, result.batteryMask and MASK_WATTS == 0)
-                result.validFps?.let(accepted::add)
-                if (pkg != game) assertNull(result.rawFps)
-            }
-            assertArrayEquals(doubleArrayOf(60.0, 48.0), accepted.toDoubleArray(), .001)
-            val bands = timeline.bands(second, 5 * second)
-            assertEquals(2.0, bands.filter { it.state == SamplingState.Clear }.sumOf { it.to - it.from }, .0001)
-            assertEquals(2.0, bands.filter { it.state == SamplingState.Interference }.sumOf { it.to - it.from }, .0001)
+    @Test fun liveFollowsThreeAppsWhileCaptureNeverRepins() {
+        var pin: ForegroundApp? = null
+        val timeline = SamplingTimeline()
+        val live = MonitorContinuity()
+        val accepted = mutableListOf<Double>()
+        val packages = listOf(game, other, chat, game)
+        for ((i, pkg) in packages.withIndex()) {
+            val view = view(pkg, if (i == 3) ".Rebuilt" else ".Main")
+            val decision = view.decide(pin, own, home, true)
+            pin = decision.pinned
+            assertEquals(game, pin?.packageName)
+            assertEquals(if (pkg == game) SamplingState.Clear else SamplingState.Interference, decision.state)
+            val at = second * (i + 1)
+            timeline.add(SamplingMark(at, decision.state))
+            val app = view.live(own)
+            val fps = listOf(60.0, 120.0, 30.0, 48.0)[i]
+            live.frames(FramePulse(target = app), at)
+            assertNull(live.visible(at).first.stats.liveFps)
+            live.frames(FramePulse(target = app, stats = FrameStats(liveFps = fps)), at + 1)
+            assertEquals(pkg, live.visible(at + 1).first.target?.packageName)
+            assertEquals(fps, live.visible(at + 1).first.stats.liveFps!!, 0.0)
+            val reading = sample(pkg, at + second / 2, if (pkg == game) 4.0 else 12.0)
+                .copy(frameIntervalsMs = listOf((1000 / fps).toFloat()))
+            val result = timeline.filterSample(pin?.packageName, reading)
+            if (result.batteryMask and MASK_WATTS == 0) assertEquals(4.0, reading.watts!!, 0.0)
+            assertEquals(pkg == game, result.batteryMask and MASK_WATTS == 0)
+            result.validFps?.let(accepted::add)
+            if (pkg != game) assertNull(result.rawFps)
         }
+        assertArrayEquals(doubleArrayOf(60.0, 48.0), accepted.toDoubleArray(), .001)
+        val bands = timeline.bands(second, 5 * second)
+        assertEquals(2.0, bands.filter { it.state == SamplingState.Clear }.sumOf { it.to - it.from }, .0001)
+        assertEquals(2.0, bands.filter { it.state == SamplingState.Interference }.sumOf { it.to - it.from }, .0001)
     }
 
     @Test fun startupUsesActivityBehindShadeAndWaitsForExternalFocusInApp() {
@@ -67,7 +65,7 @@ class CaptureIsolationTest {
         assertNull(shade.candidate(own, home, false))
         assertEquals(SamplingState.Interference, shade.classify(game, own))
         for (pkg in listOf(own, home, "com.android.launcher3", "com.android.systemui", "android")) {
-            assertNull(view(pkg, ".MainActivity").decide(null, own, home, false, false).pinned)
+            assertNull(view(pkg, ".MainActivity").decide(null, own, home, false).pinned)
         }
         val quick = foregroundSnapshot("mCurrentFocus=Window{1 u0 MoPulse Quick}\nmFocusedApp=ActivityRecord{2 u0 $game/.Play t2}", emptyList())
         assertEquals(game, quick.candidate(own, home, true)?.packageName)
@@ -81,8 +79,7 @@ class CaptureIsolationTest {
     @Test fun visibleWindowsAndMissingEvidenceAreIndependentOfFrameRate() {
         val overlay = view(game, windows = listOf("Window{1 u0 $chat/.Main} freeform"))
         assertEquals(SamplingState.Interference, overlay.classify(game, own))
-        assertEquals(SamplingState.Clear, overlay.classify(game, own, guarded = false))
-        assertEquals(SamplingState.Interference, view(other).classify(game, own, guarded = false))
+        assertEquals(SamplingState.Interference, view(other).classify(game, own))
         assertEquals(SamplingState.Interference, view(game, windows = listOf("Window{1 u0 ControlCenter} onscreen=true")).classify(game, own))
         assertEquals(SamplingState.Uncertain, view(game).copy(windowsKnown = false).classify(game, own))
         assertEquals(SamplingState.Clear, view(game, windows = listOf("Window{1 u0 $own/.Hud} freeform")).classify(game, own))
@@ -162,5 +159,21 @@ class CaptureIsolationTest {
         val times = uiPresentTimes("Window: $game/.Main\nFlags,DisplayPresentTime\n0,$start\n0,$end",
             view(game).focused!!, end, start)
         assertEquals(listOf(start, end), times)
+    }
+
+    @Test fun preStartFramesAndPowerWindowsDoNotEnterReport() {
+        val start = 15 * second
+        val timeline = SamplingTimeline()
+        timeline.add(SamplingMark(start, SamplingState.Uncertain))
+        timeline.add(SamplingMark(start + 1, SamplingState.Clear))
+        val mixed = sample(game, start + second).copy(
+            frameIntervalsMs = listOf(200f, 20f),
+            frameTimestampsNs = listOf(start + second / 10, start + second),
+            powerStartNs = start - second,
+        )
+        val result = timeline.filterSample(game, mixed)
+        assertArrayEquals(intArrayOf(2, 0), result.intervals)
+        assertEquals(50.0, result.validFps!!, .001)
+        assertTrue(result.batteryMask and MASK_WATTS != 0)
     }
 }

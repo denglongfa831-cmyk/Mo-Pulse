@@ -37,17 +37,6 @@ internal fun MonitorPage(
         val smart by remember { SmartPreferences.get(context).state }.collectAsState()
         PreferenceRow(Glyph.Bolt, "智能记录", if (smart.enabled) "已选 ${smart.packages.size} 个" else "关闭",
             onClick = onSmart)
-        val settings = remember(context) { samplingPreferences(context) }
-        var enabled by remember { mutableStateOf(settings.getBoolean("guard", true)) }
-        val active by remember { CaptureRecorder.state.map { it.active }.distinctUntilChanged() }
-            .collectAsStateWithLifecycle(CaptureRecorder.state.value.active)
-        DisplayDivider(Modifier.padding(horizontal = Rhythm.inset))
-        Box(Modifier.padding(horizontal = Rhythm.inset)) {
-            DisplayToggleRow("防干扰采样", enabled, !active) {
-                enabled = !enabled
-                settings.edit().putBoolean("guard", enabled).apply()
-            }
-        }
     }
 }
 
