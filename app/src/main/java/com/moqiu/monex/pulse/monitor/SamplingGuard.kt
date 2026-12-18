@@ -46,6 +46,20 @@ internal data class ForegroundSnapshot(
         return app.takeIf { owner == it.packageName || overlay(own) || focusTitle.isBlank() }
     }
 
+    // Null means no reliable change of foreground, including a transient panel.
+    // A real launcher or MoPulse activity is exit evidence even though it cannot be recorded.
+    fun smartForeground(own: String, renderLayer: String? = null): ForegroundApp? {
+        if (!focusKnown || !windowsKnown || panelFocused(own) || overlay(own)) return null
+        val app = focused ?: return null
+        if (owner != null && owner != app.packageName) return null
+        // Some ROMs expose a window title without a component. Require the
+        // live sampler's bound layer to corroborate mFocusedApp in that case.
+        if (owner == null && focusTitle.isNotBlank() &&
+            (renderLayer == null || !layerBelongsTo(renderLayer, app.packageName))) return null
+        if (visible.any { floating.containsMatchIn(it) && layerBelongsTo(it, app.packageName) }) return null
+        return app
+    }
+
     fun classify(target: String, own: String, guarded: Boolean = true): SamplingState {
         if (panelFocused(own)) return SamplingState.Interference
         val app = live(own)

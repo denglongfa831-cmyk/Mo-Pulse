@@ -19,7 +19,7 @@ internal fun MonitorPage(
     mode: WorkMode, verified: Boolean, onPermission: () -> Unit,
     onWindows: () -> Unit, onRecording: () -> Unit, onChart: () -> Unit,
     onDetails: () -> Unit, onAnchor: (String, Float) -> Unit,
-    actualHz: Float?,
+    actualHz: Float?, onSmart: () -> Unit,
 ) {
     if (mode == WorkMode.Normal || !verified) {
         Box(Modifier.onGloballyPositioned { onAnchor("overlay", it.positionInRoot().y) }) {
@@ -37,6 +37,9 @@ internal fun MonitorPage(
             Shortcut(Glyph.Layers, "悬浮监视窗", onWindows),
             Shortcut(Glyph.Settings, "快捷控制") { MonitorRuntime.openQuick(context) },
         ))
+        val smart by remember { SmartPreferences.get(context).state }.collectAsState()
+        PreferenceRow(Glyph.Bolt, "智能记录", if (smart.enabled) "已选 ${smart.packages.size} 个" else "关闭",
+            onClick = onSmart)
         val settings = remember(context) { samplingPreferences(context) }
         var enabled by remember { mutableStateOf(settings.getBoolean("guard", true)) }
         val active by remember { CaptureRecorder.state.map { it.active }.distinctUntilChanged() }
@@ -171,7 +174,7 @@ internal fun QuickCapturePanel() {
     val service = monitorStatus()
     val start = rememberMonitorStart()
     Panel {
-        InstrumentHeader(Glyph.Record, if (state.active) "正在记录" else "新建性能记录", false)
+        InstrumentHeader(Glyph.Record, when { state.active && state.smart -> "智能记录中"; state.active -> "正在记录"; else -> "新建性能记录" }, false)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {

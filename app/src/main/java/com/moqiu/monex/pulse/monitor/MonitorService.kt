@@ -54,9 +54,12 @@ class MonitorService : Service() {
     private var recordRequested = false
     private var gameRecordRequested = false
     private var stopping = false
+    private val smart by lazy { SmartPreferences.get(this).state }
+    private var smartOnly = false
     private var continuity = MonitorContinuity()
     private var frameTarget: ForegroundApp? = null
     private var frameName: String? = null
+    private var frameLayer: String? = null
     private var priorFrameNs = 0L
     private val home by lazy { homePackage() }
     private var panelApp: Pair<ForegroundApp, Long>? = null
@@ -119,6 +122,7 @@ class MonitorService : Service() {
                     if (capture.active && capture.expired(elapsedMs())) {
                         CaptureRecorder.stop(false, expectedSession = capture.session)
                     }
+                    if (capture.smart && capture.active) reconcileSmart()
                     CaptureRecorder.clock()
                     launch { CaptureRecorder.checkpoint() }
                     publishVisible()
@@ -127,10 +131,23 @@ class MonitorService : Service() {
         }
     }
 
+    private suspend fun reconcileSmart(foreground: ForegroundApp? = null, at: Long = elapsedMs()) {
+        if (stopping) return
+        val owner = MonitorRuntime.state.value.id ?: return
+        CaptureRecorder.reconcile(this, owner, foreground, at)
+        if (!stopping && smartOnly && !smart.value.watching && !CaptureRecorder.state.value.active &&
+            preferences.state.value.values.none(HudProfile::visible)) {
+            preferences.resumeWanted = false
+            stopping = true
+            stopSelf()
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val restart = intent == null && preferences.resumeWanted && smart.value.watching
+        when (if (restart) START else intent?.action) {
             QUICK -> {
                 if (MonitorRuntime.state.value.running) openQuick(true)
                 else if (MonitorRuntime.state.value.initializing) {
@@ -158,10 +175,11 @@ class MonitorService : Service() {
             RECORD_GAME -> if (MonitorRuntime.state.value.running) beginRecording(fromWindow = true) else stopSelf()
             START -> {
                 val state = MonitorRuntime.state.value
-                if (intent.getBooleanExtra("quick", false)) {
+                if (!state.running && !state.initializing) smartOnly = restart || intent?.getBooleanExtra("smartOnly", false) == true
+                if (intent?.getBooleanExtra("quick", false) == true) {
                     if (state.running) openQuick(false) else quickRequested = true
                 }
-                if (intent.getBooleanExtra("record", false)) {
+                if (intent?.getBooleanExtra("record", false) == true) {
                     recordRequested = true
                     gameRecordRequested = intent.getBooleanExtra("fromGame", false)
                 }
@@ -180,7 +198,7 @@ class MonitorService : Service() {
             }
             else -> stopSelf()
         }
-        return START_NOT_STICKY
+        return if (!stopping && smart.value.watching) START_STICKY else START_NOT_STICKY
     }
 
     private fun openQuick(fromShade: Boolean) {
@@ -206,6 +224,7 @@ class MonitorService : Service() {
         val state = MonitorRuntime.state.value
         val owner = state.id ?: return
         if (stopping || !requiredAccess()) return
+        smartOnly = false
         recordRequested = false
         // A tile or quick panel can disappear before the first recording probe runs.
         val prior = panelApp?.takeIf { fromWindow && elapsedMs() - it.second in 0..1500 }?.first
@@ -217,9 +236,14 @@ class MonitorService : Service() {
         scope.launch {
             panelApp = view?.takeIf { it.shadeFocused(packageName) }
                 ?.candidate(packageName, home, external = true)?.let { it to at / 1_000_000 }
-            if (!capture.active) return@launch
-            if (view == null) CaptureRecorder.pause(capture, SamplingState.Interference, at)
-            else CaptureRecorder.observe(capture, view, packageName, home, name, at)
+            val layer = frameLayer.takeIf { frameTarget?.packageName == view?.focused?.packageName }
+            if (capture.active) {
+                if (view == null) CaptureRecorder.pause(capture, SamplingState.Interference, at)
+                else CaptureRecorder.observe(capture, view, packageName, home, name, at)
+            }
+            if (smart.value.watching && view != null) {
+                reconcileSmart(view.smartForeground(packageName, layer), at / 1_000_000)
+            }
         }
     }
 
@@ -257,6 +281,7 @@ class MonitorService : Service() {
     }
 
     private fun failAndStop(message: String) {
+        stopping = true
         MonitorDiagnostics.event("service/stop", message)
         MonitorRuntime.set(MonitorRuntime.state.value.copy(message = message))
         stopSelf()
@@ -272,6 +297,7 @@ class MonitorService : Service() {
 
     private suspend fun collectFrames(initial: MonitorChannel) {
         var next: MonitorChannel? = initial
+        var failures = 0
         while (scope.isActive) {
             val channel = next
             next = null
@@ -287,6 +313,7 @@ class MonitorService : Service() {
                     val capture = CaptureRecorder.state.value
                     if (capture.active) runCatching {
                         CaptureRecorder.pause(capture, SamplingState.Uncertain)
+                        if (capture.smart) CaptureRecorder.stop(true, expectedSession = capture.session)
                     }
                     MonitorDiagnostics.event("fps/reconnect", "${e.javaClass.simpleName} ${e.message.orEmpty()}", 3500)
                 } finally {
@@ -299,6 +326,11 @@ class MonitorService : Service() {
             }
             delay(1700)
             next = backend.openMonitor { MonitorDiagnostics.event("fps/session", it, 3500) }?.let(::MonitorChannel)
+            failures = if (next == null) failures + 1 else 0
+            if (failures >= 3 && smart.value.watching && !CaptureRecorder.state.value.active) {
+                withContext(Dispatchers.Main.immediate) { failAndStop("${mode.label} 连接已失效，请重新授权") }
+                return
+            }
         }
         next?.close()
     }
@@ -310,6 +342,7 @@ class MonitorService : Service() {
         priorFrameNs = at
         frameTarget = reading.target
         frameName = reading.name
+        frameLayer = reading.layer
         continuity.frames(reading, at)
         publishVisible()
         publishSample(MonitorSample(id, at, reading.target, reading.name, reading.layer, reading.source,
@@ -356,6 +389,7 @@ class MonitorService : Service() {
         MonitorRuntime.resetHistory()
         continuity = MonitorContinuity()
         MonitorRuntime.set(MonitorState(id, started))
+        scope.launch { smart.collect { reconcileSmart() } }
         val battery = BatteryPowerSampler(this).also { batteries = it }
         runCatching { battery.start() }.onFailure { MonitorDiagnostics.event("power/register", "${it.javaClass.simpleName} ${it.message.orEmpty()}") }
         val freshNodes = AtomicReference<Pair<CommandResult, Long>?>(null)

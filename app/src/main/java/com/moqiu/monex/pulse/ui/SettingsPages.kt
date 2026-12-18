@@ -124,7 +124,7 @@ private fun SettingsGroup(title: String, rows: @Composable ColumnScope.() -> Uni
 }
 
 @Composable
-private fun PreferenceRow(
+internal fun PreferenceRow(
     glyph: Glyph, title: String, detail: String? = null, separator: Boolean = true, onClick: (() -> Unit)? = null,
 ) {
     GlasmioPreferenceEntry(

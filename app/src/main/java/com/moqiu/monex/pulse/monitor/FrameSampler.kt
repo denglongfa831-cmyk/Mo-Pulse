@@ -21,12 +21,37 @@ internal class FrameSampler(private val context: Context, private val channel: M
     private var recentApp: ForegroundApp? = null
     private var recentAt = 0L
 
-    private fun inspect(guarded: Boolean): ForegroundSnapshot {
+    private val smart = SmartPreferences.get(context)
+    private var checkedFocus: String? = null
+    private var retryWindows = 0L
+    private var lastWindows: List<String> = emptyList()
+    private var windowsKnown = false
+
+    private fun inspect(capture: CaptureState): ForegroundSnapshot {
         val focus = channel.read(MonitorRead.Focus)
-        val visible = if (guarded) channel.read(MonitorRead.VisibleWindows) else null
-        val windows = visible?.output?.lineSequence()?.filter(String::isNotBlank)?.toList().orEmpty()
+        val settings = smart.state.value
+        val guarded = capture.active && capture.guarded
+        // Reuse guard probes. Otherwise verify freeform mode only at a potential
+        // transition, retrying a floating window slowly in case it is maximized.
+        val pkg = if (!guarded && settings.watching && (!capture.active || capture.smart) && focus.success)
+            readWindowFocus(focus.output)?.packageName else null
+        val check = pkg != null && (pkg in settings.packages || capture.smart && pkg != capture.target)
+        val probe = guarded || check && (pkg != checkedFocus || elapsedMs() >= retryWindows)
+        if (probe) {
+            val visible = channel.read(MonitorRead.VisibleWindows)
+            windowsKnown = visible.success
+            lastWindows = visible.output.lineSequence().filter(String::isNotBlank).toList()
+            checkedFocus = pkg
+            retryWindows = when {
+                guarded -> 0
+                !windowsKnown -> elapsedMs() + 5000
+                lastWindows.any { it.contains("freeform", true) } -> elapsedMs() + 3000
+                else -> Long.MAX_VALUE
+            }
+        } else if (!check) checkedFocus = null
+        val windows = if (guarded || check) lastWindows else emptyList<String>()
         var snapshot = foregroundSnapshot(if (focus.success) focus.output else "", windows)
-            .copy(windowsKnown = visible?.success != false, focusKnown = focus.success && focus.output.isNotBlank())
+            .copy(windowsKnown = !(guarded || check) || windowsKnown, focusKnown = focus.success && focus.output.isNotBlank())
         val own = context.packageName
         if (snapshot.live(own) == null) {
             val activity = channel.read(MonitorRead.Foreground)
@@ -102,7 +127,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
                     continue
                 }
                 if (now >= nextForeground) {
-                    val view = inspect(capture.active && capture.guarded)
+                    val view = inspect(capture)
                     val at = SystemClock.elapsedRealtimeNanos()
                     if (!power.isInteractive || keyguard.isKeyguardLocked) continue
                     // Only current focus drives the single live sampler. A recording is a consumer.
