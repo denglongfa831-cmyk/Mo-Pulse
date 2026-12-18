@@ -263,6 +263,10 @@ class MonitorService : Service() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    val capture = CaptureRecorder.state.value
+                    if (capture.active && capture.guarded) runCatching {
+                        CaptureRecorder.mark(capture, SamplingState.Uncertain)
+                    }
                     MonitorDiagnostics.event("fps/reconnect", "${e.javaClass.simpleName} ${e.message.orEmpty()}", 3500)
                 } finally {
                     channel.close()
@@ -294,7 +298,9 @@ class MonitorService : Service() {
         publishSample(MonitorSample(id, at, reading.target, reading.name, reading.layer, reading.source,
             reading.stats.liveFps, reading.batch.intervalsMs, reading.batch.stutters, reading.batch.gap,
             reading.reason, null, PowerDirection.Unknown, null, null, "",
-            powerAttempt = false, frameWindowStartNs = reading.batch.countWindowNs?.let { at - it } ?: start,
+            powerAttempt = false, frameWindowStartNs = reading.batch.countWindowNs?.let {
+                (reading.batch.countEndNs ?: at) - it
+            } ?: start,
             countedWindowNs = reading.batch.countWindowNs, frameTimestampsNs = reading.batch.timestampsNs,
             frameElapsedOffsetNs = reading.batch.elapsedOffsetNs))
     }

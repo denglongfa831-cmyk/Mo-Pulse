@@ -78,7 +78,7 @@ internal fun timeStatsDeltas(
                 next.buckets.getValue(key) < count
             }) return@mapNotNull null
         val frames = next.buckets.values.sum() - old.buckets.values.sum()
-        CountedFrames(next.name, frames, durationNs).takeIf { it.count > 0 && it.fps <= 1000.0 }
+        CountedFrames(next.name, frames, durationNs).takeIf { it.count > 0 }
     }
 }
 

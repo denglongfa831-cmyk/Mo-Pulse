@@ -37,6 +37,17 @@ internal fun MonitorPage(
             Shortcut(Glyph.Layers, "悬浮监视窗", onWindows),
             Shortcut(Glyph.Settings, "快捷控制") { MonitorRuntime.openQuick(context) },
         ))
+        val settings = remember(context) { samplingPreferences(context) }
+        var enabled by remember { mutableStateOf(settings.getBoolean("guard", true)) }
+        val active by remember { CaptureRecorder.state.map { it.active }.distinctUntilChanged() }
+            .collectAsState(CaptureRecorder.state.value.active)
+        DisplayDivider(Modifier.padding(horizontal = Rhythm.inset))
+        Box(Modifier.padding(horizontal = Rhythm.inset)) {
+            DisplayToggleRow("防干扰采样", enabled, !active) {
+                enabled = !enabled
+                settings.edit().putBoolean("guard", enabled).apply()
+            }
+        }
     }
 }
 

@@ -31,6 +31,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.draw.drawBehind
 import com.moqiu.monex.pulse.monitor.CaptureReport
+import com.moqiu.monex.pulse.monitor.SamplingBand
+import com.moqiu.monex.pulse.monitor.SamplingState
 import com.moqiu.monex.pulse.monitor.PowerDirection
 import com.moqiu.monex.pulse.monitor.number
 import kotlin.math.abs
@@ -73,12 +75,22 @@ internal fun reportMetricAxes(duration: Double, scope: Any, metrics: List<ChartM
     }
 
 
-internal data class PlotSeries(val title: String, val points: List<PlotPoint>, val style: Int = 0)
+internal data class PlotSeries(val title: String, val points: List<PlotPoint>, val style: Int = 0, val bands: List<SamplingBand> = emptyList())
 
 internal val chartColors = listOf(Color(0xff007AFF), Color(0xff8958D6), Color(0xffd99357), Color(0xffad79cc))
 
-internal fun reportPlot(report: CaptureReport, metric: ChartMetric): List<PlotPoint> =
-    capturePlot(report.capture.points, metric)
+internal fun reportPlot(report: CaptureReport, metric: ChartMetric): List<PlotPoint> {
+    val points = capturePlot(report.capture.points, metric)
+    if (metric != ChartMetric.Fps && metric != ChartMetric.Time) return points
+    val cuts = report.bands.filter { it.state == SamplingState.Interference }.flatMap { listOf(it.from, it.to) }
+    if (cuts.isEmpty()) return points
+    // Segment before downsampling so that even a short interruption cannot become a dashed bridge.
+    var section = 0
+    return points.map { point ->
+        while (section < cuts.size && cuts[section] <= point.seconds) section++
+        point.copy(series = "${point.series}:$section")
+    }
+}
 
 internal fun List<PlotPoint>.lowerBound(time: Double): Int {
     var low = 0
@@ -287,6 +299,14 @@ internal fun ProfessionalChart(
                     drawText(display, topLeft = Offset(labelX, bottom + 7.dp.toPx()))
                 }
                 clipRect(left, top - 1f, right, bottom + 1f) {
+                    series.singleOrNull()?.bands?.forEach { band ->
+                        if (band.state == SamplingState.Interference && band.to > start && band.from < end) {
+                            val a = x(maxOf(start, band.from))
+                            val b = x(minOf(end, band.to))
+                            drawRect(Color(0x22FF9500), Offset(a, top),
+                                androidx.compose.ui.geometry.Size((b - a).coerceAtLeast(1f), bottom - top))
+                        }
+                    }
                     val dashed = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
                     for (ref in refs) drawLine(colors.muted.copy(alpha = .30f), Offset(left, y(ref)), Offset(right, y(ref)), pathEffect = dashed)
                     series.forEachIndexed { i, item ->

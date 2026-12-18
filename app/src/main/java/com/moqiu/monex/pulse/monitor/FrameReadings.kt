@@ -35,15 +35,18 @@ internal fun readForeground(output: String): ForegroundApp? {
     return null
 }
 
-internal fun readWindowFocus(output: String): ForegroundApp? {
-    val focusedId = focusedDisplayMarker.find(output)?.groupValues?.get(1)
-    if (focusedId == null) return readForeground(output)
+internal fun readWindowFocus(output: String): ForegroundApp? = readForeground(focusedDisplay(output))
+
+internal fun focusedDisplayId(output: String) = focusedDisplayMarker.find(output)?.groupValues?.get(1)
+
+internal fun focusedDisplay(output: String): String {
+    val focusedId = focusedDisplayId(output) ?: return output
     var displayId: String? = null
     val lines = output.lineSequence().filter { line ->
         (displayMarker.find(line) ?: displaySection.find(line))?.let { displayId = it.groupValues[1] }
         displayId == focusedId
     }.toList()
-    return if (lines.isEmpty()) readForeground(output) else readForeground(lines.joinToString("\n"))
+    return if (lines.isEmpty()) output else lines.joinToString("\n")
 }
 
 internal fun layerBelongsTo(name: String, packageName: String): Boolean =
@@ -117,7 +120,8 @@ internal data class FrameStats(
     val stutters: Long? = null,
 )
 internal data class FrameBatch(val intervalsMs: List<Float>, val stutters: List<StutterEvent>, val gap: Boolean,
-                              val countWindowNs: Long? = null, val timestampsNs: List<Long> = emptyList(), val elapsedOffsetNs: Long? = null)
+                              val countWindowNs: Long? = null, val timestampsNs: List<Long> = emptyList(), val elapsedOffsetNs: Long? = null,
+                              val countEndNs: Long? = null)
 internal data class FramePulse(
     val target: ForegroundApp? = null,
     val name: String? = null,
@@ -173,7 +177,7 @@ internal class FrameAccumulator {
             if (now <= last) continue
             val ms = (now - last) / 1_000_000f
             last = now
-            if (ms !in .5f..2000f) {
+            if (ms <= 0f) {
                 clearWindow()
                 closedLoop = false
                 gap = true

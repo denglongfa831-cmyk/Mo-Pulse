@@ -55,6 +55,7 @@ internal data class ReportMetric(val label: String, val value: Double?, val unit
 
 internal data class CaptureReport(
     val capture: CaptureDetail, val environment: CaptureEnvironment, val frameCount: Long, val powerSeconds: Double,
+    val bands: List<SamplingBand> = emptyList(),
     val frames: List<ReportMetric>, val power: List<ReportMetric>, val temperature: List<ReportMetric>,
 ) {
     val item get() = capture.item
@@ -79,8 +80,10 @@ internal fun percentileIndex(count: Long, percentile: Double): Long =
 internal fun percentageDifference(base: Double?, comparison: Double?): Double? =
     if (base == null || base == 0.0 || comparison == null) null else (comparison - base) / kotlin.math.abs(base) * 100
 
-internal fun CaptureStorage.report(id: String, plots: Boolean): CaptureReport? {
-    val info = detail(id, plots) ?: return null
+internal fun CaptureStorage.report(id: String, plots: Boolean, raw: Boolean = false): CaptureReport? {
+    val filter = frameFilter(raw)
+    val fps = fpsColumn(raw)
+    val info = detail(id, plots, raw) ?: return null
     val db = readableDatabase
     val args = arrayOf(id)
     val (env, started) = db.rawQuery("""
@@ -92,22 +95,22 @@ internal fun CaptureStorage.report(id: String, plots: Boolean): CaptureReport? {
     }
     val total = db.rawQuery("""
         SELECT COUNT(*),AVG(span),SUM(span),SUM(span>=50),SUM(span>=100)
-        FROM intervals WHERE capture=?
+        FROM intervals WHERE $filter AND capture=?
     """.trimIndent(), args).use { row ->
         row.moveToFirst()
         FrameTotals(row.getLong(0), row.value(1), row.value(2), row.value(3), row.value(4))
     }
     fun percentile(p: Double) = if (total.count > 0) db.rawQuery(
-        "SELECT span FROM intervals WHERE capture=? ORDER BY span LIMIT 1 OFFSET ?",
+        "SELECT span FROM intervals WHERE $filter AND capture=? ORDER BY span LIMIT 1 OFFSET ?",
         arrayOf(id, percentileIndex(total.count, p).toString()),
     ).use { if (it.moveToFirst()) it.getDouble(0) else null } else null
     fun low(ratio: Double, minimum: Long) = if (total.count >= minimum) db.rawQuery(
-        "SELECT AVG(span) FROM (SELECT span FROM intervals WHERE capture=? ORDER BY span DESC LIMIT ?)",
+        "SELECT AVG(span) FROM (SELECT span FROM intervals WHERE $filter AND capture=? ORDER BY span DESC LIMIT ?)",
         arrayOf(id, ceil(total.count * ratio).toLong().toString()),
     ).use { it.moveToFirst(); it.value(0)?.takeIf { ms -> ms > 0 }?.let { ms -> 1000 / ms } } else null
 
     val variance = db.rawQuery("""
-        SELECT AVG(fps),AVG(fps*fps),AVG(CASE WHEN direction='Discharging' THEN watts END),
+        SELECT AVG($fps),AVG(($fps)*($fps)),AVG(CASE WHEN direction='Discharging' THEN watts END),
             MAX(CASE WHEN direction='Discharging' THEN watts END),MIN(CASE WHEN direction='Discharging' THEN watts END),
             AVG(CASE WHEN direction='Discharging' THEN watts*watts END)
         FROM readings WHERE capture=?
@@ -147,7 +150,7 @@ internal fun CaptureStorage.report(id: String, plots: Boolean): CaptureReport? {
     }
     val paired = if (segments.isEmpty()) null else db.rawQuery("""
         SELECT presented_elapsed_ns,span FROM intervals
-        WHERE capture=? AND presented_elapsed_ns IS NOT NULL ORDER BY presented_elapsed_ns
+        WHERE $filter AND capture=? AND presented_elapsed_ns IS NOT NULL ORDER BY presented_elapsed_ns
     """.trimIndent(), args).use { row ->
         var index = 0
         var frameJoules = 0.0
@@ -190,7 +193,11 @@ internal fun CaptureStorage.report(id: String, plots: Boolean): CaptureReport? {
     val lastTemp = edge(true)
     val coveredFrameSeconds = total.millis?.div(1000.0)?.takeIf { it > 0 }
     val energyWh = energy.takeIf { powerSeconds > 0 }?.div(3600)
-    return CaptureReport(info, env, total.count, powerSeconds,
+    val timeline = SamplingTimeline()
+    db.rawQuery("SELECT at_ns,state FROM sampling_marks WHERE capture=? ORDER BY at_ns", args).use {
+        while (it.moveToNext()) timeline.add(SamplingMark(it.getLong(0), SamplingState.valueOf(it.getString(1))))
+    }
+    return CaptureReport(info, env, total.count, powerSeconds, bands = timeline.bands(started, end),
         frames = listOf(
             ReportMetric("平均 FPS", info.item.averageFps, "FPS"),
             ReportMetric("最高 FPS", info.maxFps, "FPS"),

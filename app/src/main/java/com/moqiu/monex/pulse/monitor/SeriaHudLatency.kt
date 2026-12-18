@@ -17,7 +17,7 @@ internal fun seriaLayerName(line: String): String {
 }
 
 /** SeriaHud's actual-present column and sentinels, with a bounded reader and a session clock check. */
-internal fun presentTimes(output: String, nowNs: Long): List<Long> {
+internal fun presentTimes(output: String, nowNs: Long, anchor: Long = 0): List<Long> {
     val lines = output.lineSequence().dropWhile { it.isBlank() }.iterator()
     // Header is refresh metadata. It is never a presentation sample.
     if (!lines.hasNext() || lines.next().trim().toLongOrNull()?.let { it == 0L || it in 100_000..2_000_000_000 } != true) return emptyList()
@@ -25,7 +25,7 @@ internal fun presentTimes(output: String, nowNs: Long): List<Long> {
         val cols = line.trim().split(latencySeparator, limit = 4)
         if (cols.size != 3 || cols[0].toLongOrNull() == null || cols[2].toLongOrNull() == null) return@mapNotNull null
         val timestamp = cols[1].toLongOrNull() ?: 0L
-        timestamp.takeIf { it > 0 && it != Long.MAX_VALUE && it in (nowNs - 15_000_000_000L)..(nowNs + 100_000_000) }
+        timestamp.takeIf { it > 0 && it != Long.MAX_VALUE && (it == anchor || it in (nowNs - 15_000_000_000L)..(nowNs + 100_000_000)) }
     }.distinct().sorted().toList()
 }
 

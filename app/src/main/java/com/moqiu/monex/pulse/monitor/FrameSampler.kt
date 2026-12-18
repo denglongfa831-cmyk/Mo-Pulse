@@ -17,6 +17,18 @@ internal class MonitorSessionLost(message: String) : Exception(message)
 internal class FrameSampler(private val context: Context, private val channel: MonitorChannel) {
     private val power = context.getSystemService(PowerManager::class.java)
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
+    private val home by lazy { context.homePackage() }
+    private var nextVisible = 0L
+    private val detector = ForegroundDetector {
+        val focus = channel.read(MonitorRead.Focus)
+        var windows = emptyList<String>()
+        if (elapsedMs() >= nextVisible) {
+            val result = channel.read(MonitorRead.VisibleWindows)
+            windows = result.output.lines().filter { result.success && it.isNotBlank() }
+            nextVisible = elapsedMs() + if (windows.isEmpty()) 4000 else 1200
+        }
+        foregroundSnapshot(if (focus.success) focus.output else "", windows)
+    }
     private var target: ForegroundApp? = null
     private var name: String? = null
     private var game = false
@@ -36,6 +48,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
     private var lastCounts: Pair<Long, TimeStatsDump>? = null
     private var statsMisses = 0
     private var counterWindow: Long? = null
+    private var counterEnd: Long? = null
     private var enabledStats = false
 
     private enum class FrameSource(val label: String) {
@@ -48,11 +61,25 @@ internal class FrameSampler(private val context: Context, private val channel: M
     suspend fun run(publish: (FramePulse) -> Unit) {
         var nextForeground = 0L
         var nextPublish = 0L
+        var session: String? = null
+        var pinned: ForegroundApp? = null
         try {
             while (currentCoroutineContext().isActive) {
                 val now = elapsedMs()
+                val capture = CaptureRecorder.state.value
+                val guarded = capture.active && capture.guarded
+                if (session != capture.session || pinned != capture.pinned) {
+                    session = capture.session
+                    pinned = capture.pinned
+                    nextForeground = 0
+                    nextVisible = 0
+                }
                 if (!power.isInteractive || keyguard.isKeyguardLocked) {
-                    if (target != null) changeTarget(null)
+                    if (guarded) CaptureRecorder.mark(capture, SamplingState.Interference)
+                    if (target != null) {
+                        if (guarded) publish(snapshot())
+                        changeTarget(null)
+                    }
                     reason = "屏幕锁定或熄灭，帧采集已暂停"
                     publish(snapshot())
                     nextForeground = 0
@@ -60,17 +87,35 @@ internal class FrameSampler(private val context: Context, private val channel: M
                     continue
                 }
                 if (now >= nextForeground) {
-                    val found = foreground()
+                    val locked = capture.pinned.takeIf { guarded }
+                    val found = if (locked != null) {
+                        val snapshot = detector.inspect()
+                        val evidence = snapshot.classify(locked.packageName, context.packageName)
+                        val uncertain = source == null || (source == FrameSource.TimeStats && layer == null)
+                        CaptureRecorder.mark(capture, if (uncertain && evidence == SamplingState.Clear)
+                            SamplingState.Uncertain else evidence)
+                        // Keep polling the game's ring during overlays, including when focus is unknown.
+                        snapshot.focused?.takeIf {
+                            it.packageName == locked.packageName &&
+                                (locked.task == null || it.task == null || it.task == locked.task)
+                        } ?: target?.takeIf { it.packageName == locked.packageName } ?: locked
+                    } else {
+                        if (guarded) CaptureRecorder.mark(capture, SamplingState.Uncertain)
+                        foreground()
+                    }
                     if (found == null) {
-                        publish(FramePulse(target = target, name = name, layer = layer, source = source?.label, reason = reason))
+                        publish(if (guarded) FramePulse(reason = reason)
+                            else FramePulse(target = target, name = name, layer = layer, source = source?.label, reason = reason))
                         nextForeground = elapsedMs() + 500
                         delay(500)
                         continue
                     }
-                    val next = found.takeUnless { it.packageName == context.packageName || it.packageName == "com.android.systemui" }
+                    val next = found.takeUnless { it.packageName == context.packageName || it.packageName == "com.android.systemui" ||
+                        guarded && locked == null && it.isSystemDestination(home) }
                     if (target?.packageName != next?.packageName || target?.activity != next?.activity ||
                         next?.task != null && target?.task != null && target?.task != next.task
                     ) {
+                        if (guarded && target?.packageName == locked?.packageName && target != null) publish(snapshot())
                         changeTarget(next)
                         publish(snapshot())
                     }
@@ -204,7 +249,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
         val chosen = checkNotNull(layer)
         val result = channel.read(MonitorRead.Present, chosen)
         val now = System.nanoTime()
-        val times = if (result.success) presentTimes(result.output, now) else emptyList()
+        val times = if (result.success) presentTimes(result.output, now, lastEvent) else emptyList()
         logLatency(chosen, result, times, now)
         if (fresh(times, now)) {
             tracker.addRing(times)
@@ -214,7 +259,21 @@ internal class FrameSampler(private val context: Context, private val channel: M
             if (!isNativeLayer(chosen)) reconsiderActivityWindow(app)
             return
         }
-        if (result.success && now - lastEvent <= 1_800_000_000L) {
+        // A stationary ring with the same last event is still attributable during loading.
+        if (result.success && (now - lastEvent <= 1_800_000_000L || times.lastOrNull() == lastEvent)) {
+            if (now >= nextCheck) {
+                nextCheck = elapsedMs() + 3500
+                val listing = channel.read(MonitorRead.Layers, app.packageName)
+                val candidates = renderLayerGroups(listing.output, app).flatten()
+                if (listing.success && chosen in candidates && candidates.any { it != chosen && isNativeLayer(it) }) {
+                    if (findLatency(app)) return
+                }
+                if (listing.success && chosen !in candidates) {
+                    bind(null, null, "目标图层已重建")
+                    nextDiscovery = 0
+                    return
+                }
+            }
             reason = "当前图层暂时无新呈现"
             nextRead = elapsedMs() + 330
             return
@@ -283,6 +342,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
             bind(FrameSource.TimeStats, selected.layer, "目标图层计数持续增长")
             counted.add(selected)
             counterWindow = selected.durationNs
+            counterEnd = observed + (SystemClock.elapsedRealtimeNanos() - System.nanoTime())
             reason = "TimeStats 区间呈现 FPS，系统未提供逐帧时间戳"
             statsMisses = 0
             return true
@@ -345,7 +405,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
         MonitorDiagnostics.event("fps/hwui", "exit=${reply.exitCode} valid=${times.size} rawPresentNs=${times.takeLast(6)} " +
             "error=${reply.error ?: "-"}", 6000)
         nextRead = elapsedMs() + 510
-        if (!fresh(times, now) || (source == FrameSource.Hwui && now - lastEvent > 1_800_000_000L)) {
+        if (!fresh(times, now) && !(source == FrameSource.Hwui && times.lastOrNull() == lastEvent)) {
             if (source == FrameSource.Hwui) bind(null, null, "HWUI 无有效实际呈现（${status(reply)}）")
             return false
         }
@@ -385,7 +445,8 @@ internal class FrameSampler(private val context: Context, private val channel: M
             FrameSource.Latency, FrameSource.Hwui -> SystemClock.elapsedRealtimeNanos() - System.nanoTime()
             else -> null
         }
-        return FramePulse(target, name, layer, source?.label, metrics, batch.copy(elapsedOffsetNs = offset), reason)
+        return FramePulse(target, name, layer, source?.label, metrics, batch.copy(elapsedOffsetNs = offset,
+            countEndNs = counterEnd.takeIf { batch.countWindowNs != null }), reason)
     }
 
     private data class LayerTimes(val name: String, val times: List<Long>)

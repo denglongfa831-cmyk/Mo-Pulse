@@ -7,7 +7,7 @@ internal const val MAX_TRACE_BYTES = 393216
 
 internal enum class MonitorRead(val id: Int) {
     Foreground(1), Layers(2), Present(3), Identity(4), Focus(5), Trace(6), UiFrames(7), Battery(8), Pids(9),
-    PresentBatch(10), TimeStatsStart(11), TimeStats(12), TimeStatsStop(13);
+    PresentBatch(10), TimeStatsStart(11), TimeStats(12), TimeStatsStop(13), VisibleWindows(14);
 
     fun arguments(value: String): List<String>? {
         val layers = if (this == PresentBatch) value.split('\n') else emptyList()
@@ -28,6 +28,20 @@ internal enum class MonitorRead(val id: Int) {
             Focus -> filtered(
                 "dumpsys -t 2 window displays",
                 """awk 'tolower($0) ~ /mcurrentfocus|mfocusedapp|mtopfocuseddisplayid|display: mdisplayid|display #[0-9]|permission denial|timed out/ && ++n<=48'""",
+            )
+            VisibleWindows -> filtered(
+                "dumpsys -t 2 window visible",
+                """awk '
+                    /Window #[0-9]+ Window[{]/ { title=$0; passive=0; next }
+                    /mDisplayId=/ && !/mDisplayId=0([ ,]|$)/ { title="" }
+                    title!="" && /mode=(freeform|pinned)|windowingMode=(freeform|pinned)|mWindowingMode=(5|2)( |$)/ {
+                        if (++n<=24) print title, "freeform"; title=""
+                    }
+                    /NOT_FOCUSABLE|NOT_TOUCHABLE/ { passive=1 }
+                    title!="" && !passive && /isOnScreen=true/ && title ~ /GameSidebar|GameToolbox|GameAssistantPanel|GameBoosterPanel/ {
+                        if (++n<=24) print title, "onscreen=true"; title=""
+                    }
+                '""",
             )
             Layers -> filtered(
                 "dumpsys -t 2 SurfaceFlinger --list",

@@ -29,8 +29,9 @@ internal fun RecordDetailPage(id: String, onDeleted: () -> Unit, onCompare: (Str
     var action by rememberSaveable(id) { mutableStateOf<ReportAction?>(null) }
     var more by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(id) {
-        report = runCatching { CaptureRecorder.read(context, id) }.getOrNull()
+    var raw by rememberSaveable(id) { mutableStateOf(false) }
+    LaunchedEffect(id, raw) {
+        report = runCatching { CaptureRecorder.read(context, id, raw = raw) }.getOrNull()
         loaded = true
     }
     val result = report ?: run {
@@ -70,6 +71,14 @@ internal fun RecordDetailPage(id: String, onDeleted: () -> Unit, onCompare: (Str
     DisplayCard {
         Column(Modifier.padding(Rhythm.inset), verticalArrangement = Arrangement.spacedBy(Rhythm.gap)) {
             SectionTitle(if (capture.interrupted) "记录中断" else "监测时长", elapsedLabel(item.durationMs / 1000))
+            if (result.bands.isNotEmpty()) {
+                val interference = result.bands.filter { it.state == SamplingState.Interference }.sumOf { it.to - it.from }
+                val uncertain = result.bands.filter { it.state == SamplingState.Uncertain }.sumOf { it.to - it.from }
+                InfoRow("有效时长", "${(item.durationMs / 1000.0 - interference).coerceAtLeast(0.0).number(1)} 秒")
+                InfoRow("干扰时长", "${interference.number(1)} 秒")
+                if (uncertain >= .1) InfoRow("不确定", "${uncertain.number(1)} 秒")
+                DisplayToggleRow("原始统计", raw) { raw = !raw }
+            }
             DisplayDivider()
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -191,6 +200,7 @@ private fun ReportDefinition(title: String, description: String) {
 @Composable
 private fun ReportCurveSection(report: CaptureReport, item: CaptureItem) {
     val data by produceState<Map<ChartMetric, List<PlotPoint>>?>(null, report) {
+        value = null
         value = withContext(Dispatchers.Default) {
             ChartMetric.entries.associateWith { reportPlot(report, it) }.filterValues { points -> points.any { it.value != null } }
         }
@@ -235,13 +245,13 @@ private fun ReportCurveSection(report: CaptureReport, item: CaptureItem) {
         }
     }
     charts.forEach { metric ->
-        ProfessionalChart(metric, listOf(PlotSeries(item.displayTitle, series.getValue(metric))),
+        ProfessionalChart(metric, listOf(PlotSeries(item.displayTitle, series.getValue(metric), bands = report.bands)),
             axis(metric), openFull = { full = metric })
     }
     full?.takeIf(series::containsKey)?.let { active ->
         ReportDialog("全屏性能曲线", { full = null }, wide = true, compact = true) {
             ReportTabs(categories.map(ChartMetric::label), categories.indexOf(active)) { full = categories[it] }
-            ProfessionalChart(active, listOf(PlotSeries(item.displayTitle, series.getValue(active))), axis(active), full = true)
+            ProfessionalChart(active, listOf(PlotSeries(item.displayTitle, series.getValue(active), bands = report.bands)), axis(active), full = true)
         }
     }
 }
