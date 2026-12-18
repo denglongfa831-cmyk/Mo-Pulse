@@ -32,13 +32,14 @@ internal enum class MonitorRead(val id: Int) {
             VisibleWindows -> filtered(
                 "dumpsys -t 2 window visible",
                 """awk '
+                    /Permission Denial|DUMP TIMEOUT|timed out/ { exit 1 }
                     /Window #[0-9]+ Window[{]/ { title=$0; passive=0; next }
                     /mDisplayId=/ && !/mDisplayId=0([ ,]|$)/ { title="" }
-                    title!="" && /mode=(freeform|pinned)|windowingMode=(freeform|pinned)|mWindowingMode=(5|2)( |$)/ {
+                    title!="" && tolower($0) ~ /(mode|windowingmode)=(freeform|pinned|smallwindow|5|2)([^a-z0-9]|$)/ {
                         if (++n<=24) print title, "freeform"; title=""
                     }
                     /NOT_FOCUSABLE|NOT_TOUCHABLE/ { passive=1 }
-                    title!="" && !passive && /isOnScreen=true/ && title ~ /GameSidebar|GameToolbox|GameAssistantPanel|GameBoosterPanel/ {
+                    title!="" && !passive && /isOnScreen=true/ && title ~ /NotificationShade|NotificationPanel|ControlCenter|ControlPanelWindow|GameSidebar|GameToolbox|GameAssistantPanel|GameBoosterPanel/ {
                         if (++n<=24) print title, "onscreen=true"; title=""
                     }
                 '""",

@@ -80,7 +80,7 @@ internal fun parseFrameTrace(bytes: ByteArray, target: ForegroundApp, pids: Set<
                         surfaceCount++
                         val belongs = owned.getOrPut(layer) { layerBelongsTo(layer, target.packageName) }
                         if (type != 4 && token > 0 && isBuffer != false && isRenderLayer(layer) &&
-                            (belongs || (pid in pids && isBuffer == true))
+                            (belongs || (pid in pids && isBuffer == true && !foreignComponent(layer, target.packageName)))
                         ) surfaces.add(Start(key, token, time, layer))
                     }
                     5 -> endTimes[key] = time

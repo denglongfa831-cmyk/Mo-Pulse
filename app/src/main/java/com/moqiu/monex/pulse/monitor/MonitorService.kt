@@ -58,12 +58,21 @@ class MonitorService : Service() {
     private var frameTarget: ForegroundApp? = null
     private var frameName: String? = null
     private var priorFrameNs = 0L
-    private var lastExternal = FramePulse()
-    private var lastExternalAt = 0L
+    private val home by lazy { homePackage() }
+    private var panelApp: Pair<ForegroundApp, Long>? = null
     private var shownNotice: QuickNotice? = null
+
+    private val screenOff = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) {
+            panelApp = null
+            val capture = CaptureRecorder.state.value
+            if (capture.active) scope.launch { CaptureRecorder.pause(capture, SamplingState.Interference) }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        registerReceiver(screenOff, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
         preferences = OverlayPreferences.get(this)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(MONITOR_CHANNEL, "性能监测", NotificationManager.IMPORTANCE_LOW),
@@ -198,8 +207,20 @@ class MonitorService : Service() {
         val owner = state.id ?: return
         if (stopping || !requiredAccess()) return
         recordRequested = false
-        val source = lastExternal.takeIf { fromWindow && elapsedMs() - lastExternalAt < 12_000 }
-        scope.launch { CaptureRecorder.start(this@MonitorService, owner, source?.target, source?.name, limitSeconds) }
+        // A tile or quick panel can disappear before the first recording probe runs.
+        val prior = panelApp?.takeIf { fromWindow && elapsedMs() - it.second in 0..1500 }?.first
+        scope.launch { CaptureRecorder.start(this@MonitorService, owner, fromWindow, limitSeconds, prior) }
+    }
+
+    private fun receiveFocus(capture: CaptureState, view: ForegroundSnapshot?, at: Long, name: String?) {
+        // Database work is serialized by the recorder and never stalls the live frame reader.
+        scope.launch {
+            panelApp = view?.takeIf { it.shadeFocused(packageName) }
+                ?.candidate(packageName, home, external = true)?.let { it to at / 1_000_000 }
+            if (!capture.active) return@launch
+            if (view == null) CaptureRecorder.pause(capture, SamplingState.Interference, at)
+            else CaptureRecorder.observe(capture, view, packageName, home, name, at)
+        }
     }
 
     private fun verifyAndBegin() {
@@ -256,7 +277,7 @@ class MonitorService : Service() {
             next = null
             if (channel != null) {
                 try {
-                    FrameSampler(this, channel).run { pulse ->
+                    FrameSampler(this, channel).run(::receiveFocus) { pulse ->
                         val at = SystemClock.elapsedRealtimeNanos()
                         scope.launch { receiveFrames(pulse, at) }
                     }
@@ -264,8 +285,8 @@ class MonitorService : Service() {
                     throw e
                 } catch (e: Exception) {
                     val capture = CaptureRecorder.state.value
-                    if (capture.active && capture.guarded) runCatching {
-                        CaptureRecorder.mark(capture, SamplingState.Uncertain)
+                    if (capture.active) runCatching {
+                        CaptureRecorder.pause(capture, SamplingState.Uncertain)
                     }
                     MonitorDiagnostics.event("fps/reconnect", "${e.javaClass.simpleName} ${e.message.orEmpty()}", 3500)
                 } finally {
@@ -290,10 +311,6 @@ class MonitorService : Service() {
         frameTarget = reading.target
         frameName = reading.name
         continuity.frames(reading, at)
-        if (reading.target != null) {
-            lastExternal = reading
-            lastExternalAt = at / 1_000_000
-        }
         publishVisible()
         publishSample(MonitorSample(id, at, reading.target, reading.name, reading.layer, reading.source,
             reading.stats.liveFps, reading.batch.intervalsMs, reading.batch.stutters, reading.batch.gap,
@@ -314,12 +331,13 @@ class MonitorService : Service() {
             reading.source, reading.reason, frameAttempt = false, currentMa = reading.currentMa,
             voltageV = reading.voltageV, averagedPowerSeconds = reading.averagedSeconds,
             currentAtNs = reading.currentAtNs, voltageAtNs = reading.voltageAtNs,
-            temperatureAtNs = reading.temperatureAtNs, powerAtNs = reading.powerAtNs))
+            temperatureAtNs = reading.temperatureAtNs, powerAtNs = reading.powerAtNs, powerStartNs = reading.powerStartNs))
     }
 
     private fun publishSample(sample: MonitorSample) {
         MonitorRuntime.add(sample)
-        if (CaptureRecorder.state.value.active) scope.launch { CaptureRecorder.tick(sample) }
+        val session = CaptureRecorder.state.value.session ?: return
+        scope.launch { CaptureRecorder.tick(session, sample) }
     }
 
     private fun publishVisible() {
@@ -407,6 +425,7 @@ class MonitorService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(screenOff)
         quick.close()
         scope.cancel()
         MonitorDiagnostics.event("service/closed", "监测服务已销毁；释放采样与悬浮窗")

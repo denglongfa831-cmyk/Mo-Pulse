@@ -70,14 +70,16 @@ internal fun RecordDetailPage(id: String, onDeleted: () -> Unit, onCompare: (Str
     }
     DisplayCard {
         Column(Modifier.padding(Rhythm.inset), verticalArrangement = Arrangement.spacedBy(Rhythm.gap)) {
-            SectionTitle(if (capture.interrupted) "记录中断" else "监测时长", elapsedLabel(item.durationMs / 1000))
+            SectionTitle(if (capture.interrupted) "记录中断" else "总记录时长", elapsedLabel(item.durationMs / 1000))
             if (result.bands.isNotEmpty()) {
                 val interference = result.bands.filter { it.state == SamplingState.Interference }.sumOf { it.to - it.from }
                 val uncertain = result.bands.filter { it.state == SamplingState.Uncertain }.sumOf { it.to - it.from }
-                InfoRow("有效时长", "${(item.durationMs / 1000.0 - interference).coerceAtLeast(0.0).number(1)} 秒")
+                val valid = if (result.isolated) result.bands.filter { it.state == SamplingState.Clear }.sumOf { it.to - it.from }
+                    else (item.durationMs / 1000.0 - interference).coerceAtLeast(0.0)
+                InfoRow("有效时长", "${valid.number(1)} 秒")
                 InfoRow("干扰时长", "${interference.number(1)} 秒")
                 if (uncertain >= .1) InfoRow("不确定", "${uncertain.number(1)} 秒")
-                DisplayToggleRow("原始统计", raw) { raw = !raw }
+                DisplayToggleRow(if (result.isolated) "原始帧率曲线" else "原始统计", raw) { raw = !raw }
             }
             DisplayDivider()
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp),

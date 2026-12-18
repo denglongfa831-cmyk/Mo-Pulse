@@ -55,7 +55,7 @@ internal data class ReportMetric(val label: String, val value: Double?, val unit
 
 internal data class CaptureReport(
     val capture: CaptureDetail, val environment: CaptureEnvironment, val frameCount: Long, val powerSeconds: Double,
-    val bands: List<SamplingBand> = emptyList(),
+    val bands: List<SamplingBand> = emptyList(), val isolated: Boolean = false,
     val frames: List<ReportMetric>, val power: List<ReportMetric>, val temperature: List<ReportMetric>,
 ) {
     val item get() = capture.item
@@ -81,17 +81,23 @@ internal fun percentageDifference(base: Double?, comparison: Double?): Double? =
     if (base == null || base == 0.0 || comparison == null) null else (comparison - base) / kotlin.math.abs(base) * 100
 
 internal fun CaptureStorage.report(id: String, plots: Boolean, raw: Boolean = false): CaptureReport? {
-    val filter = frameFilter(raw)
-    val fps = fpsColumn(raw)
-    val info = detail(id, plots, raw) ?: return null
     val db = readableDatabase
     val args = arrayOf(id)
-    val (env, started) = db.rawQuery("""
-        SELECT device_model,width_px,height_px,density_dpi,refresh_hz,started_elapsed FROM captures WHERE id=?
+    val (env, started, isolated) = db.rawQuery("""
+        SELECT device_model,width_px,height_px,density_dpi,refresh_hz,started_elapsed,isolated FROM captures WHERE id=?
     """.trimIndent(), args).use {
         if (!it.moveToFirst()) return null
-        CaptureEnvironment(it.getString(0), it.intValue(1), it.intValue(2), it.intValue(3), it.value(4)) to
-            (it.getLong(5) * 1_000_000)
+        Triple(CaptureEnvironment(it.getString(0), it.intValue(1), it.intValue(2), it.intValue(3), it.value(4)),
+            it.getLong(5) * 1_000_000, it.getInt(6) != 0)
+    }
+    // In new sessions raw mode only changes the target frame plot. Summaries always stay isolated.
+    val legacyRaw = raw && !isolated
+    val filter = frameFilter(legacyRaw)
+    val fps = fpsColumn(legacyRaw)
+    val info = detail(id, plots, legacyRaw, rawPlot = raw) ?: return null
+    val timeline = SamplingTimeline()
+    db.rawQuery("SELECT at_ns,state FROM sampling_marks WHERE capture=? ORDER BY at_ns", args).use {
+        while (it.moveToNext()) timeline.add(SamplingMark(it.getLong(0), SamplingState.valueOf(it.getString(1))))
     }
     val total = db.rawQuery("""
         SELECT COUNT(*),AVG(span),SUM(span),SUM(span>=50),SUM(span>=100)
@@ -113,7 +119,7 @@ internal fun CaptureStorage.report(id: String, plots: Boolean, raw: Boolean = fa
         SELECT AVG($fps),AVG(($fps)*($fps)),AVG(CASE WHEN direction='Discharging' THEN watts END),
             MAX(CASE WHEN direction='Discharging' THEN watts END),MIN(CASE WHEN direction='Discharging' THEN watts END),
             AVG(CASE WHEN direction='Discharging' THEN watts*watts END)
-        FROM readings WHERE capture=?
+        FROM capture_stats WHERE capture=?
     """.trimIndent(), args).use { row ->
         row.moveToFirst(); List(6, row::value)
     }
@@ -121,7 +127,7 @@ internal fun CaptureStorage.report(id: String, plots: Boolean, raw: Boolean = fa
         if (mean == null || squares == null) null else sqrt((squares - mean * mean).coerceAtLeast(0.0))
     val fpsDeviation = deviation(variance[0], variance[1])
     val segments = db.rawQuery("""
-        SELECT COALESCE(power_at_ns,sampled_at,elapsed),watts,direction,power_window_s,power_source FROM readings
+        SELECT COALESCE(power_at_ns,sampled_at,elapsed),watts,direction,power_window_s,power_source FROM capture_stats
         WHERE capture=? AND power_attempt=1 ORDER BY 1
     """.trimIndent(), args).use { row ->
         buildList {
@@ -131,7 +137,8 @@ internal fun CaptureStorage.report(id: String, plots: Boolean, raw: Boolean = fa
                 val next = row.getLong(0)
                 val reading = row.value(1).takeIf { row.getString(2) == "Discharging" && row.isNull(3) &&
                     row.getString(4)?.contains("charge_counter", ignoreCase = true) != true }
-                dischargingSegment(time, next, watts, reading)?.let(::add)
+                if (!isolated || timeline.mask(time, next + 1) == 0)
+                    dischargingSegment(time, next, watts, reading)?.let(::add)
                 time = next
                 watts = reading
             }
@@ -181,7 +188,7 @@ internal fun CaptureStorage.report(id: String, plots: Boolean, raw: Boolean = fa
     fun edge(latest: Boolean): Double? {
         val direction = if (latest) "DESC" else "ASC"
         return db.rawQuery("""
-            SELECT temperature,COALESCE(temperature_at_ns,sampled_at,elapsed) FROM readings
+            SELECT temperature,COALESCE(temperature_at_ns,sampled_at,elapsed) FROM capture_stats
             WHERE capture=? AND temperature IS NOT NULL ORDER BY elapsed $direction LIMIT 1
         """.trimIndent(), args).use { row ->
             if (!row.moveToFirst()) null else row.getDouble(0).takeIf {
@@ -193,11 +200,7 @@ internal fun CaptureStorage.report(id: String, plots: Boolean, raw: Boolean = fa
     val lastTemp = edge(true)
     val coveredFrameSeconds = total.millis?.div(1000.0)?.takeIf { it > 0 }
     val energyWh = energy.takeIf { powerSeconds > 0 }?.div(3600)
-    val timeline = SamplingTimeline()
-    db.rawQuery("SELECT at_ns,state FROM sampling_marks WHERE capture=? ORDER BY at_ns", args).use {
-        while (it.moveToNext()) timeline.add(SamplingMark(it.getLong(0), SamplingState.valueOf(it.getString(1))))
-    }
-    return CaptureReport(info, env, total.count, powerSeconds, bands = timeline.bands(started, end),
+    return CaptureReport(info, env, total.count, powerSeconds, bands = timeline.bands(started, end), isolated = isolated,
         frames = listOf(
             ReportMetric("平均 FPS", info.item.averageFps, "FPS"),
             ReportMetric("最高 FPS", info.maxFps, "FPS"),

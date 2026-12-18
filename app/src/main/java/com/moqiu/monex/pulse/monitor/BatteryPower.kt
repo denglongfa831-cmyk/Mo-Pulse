@@ -30,6 +30,7 @@ internal data class PowerReading(
     val voltageAtNs: Long? = null,
     val temperatureAtNs: Long? = null,
     val powerAtNs: Long? = null,
+    val powerStartNs: Long? = null,
 )
 
 internal class BatteryPowerSampler(private val context: Context) : AutoCloseable {
@@ -69,7 +70,9 @@ internal class BatteryPowerSampler(private val context: Context) : AutoCloseable
         val present = intent?.takeIf { it.hasExtra(BatteryManager.EXTRA_PRESENT) }
             ?.getBooleanExtra(BatteryManager.EXTRA_PRESENT, false)
         val charge = runCatching { manager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) }.getOrNull()
-        val sample = counterAverage.sample(elapsedMs(), readChargeCounter(nodes, charge),
+        val counter = readChargeCounter(nodes, charge)
+        val counterAt = if (counter?.source?.startsWith("/sys/") == true) nodeAtNs ?: currentAt else currentAt
+        val sample = counterAverage.sample(counterAt / 1_000_000L, counter,
             resolveBattery(current, voltage, temperature, direction, nodes, present))
         val reading = if (query?.success == false && sample.source?.contains("/sys/class/power_supply/") == true) {
             sample.copy(reason = "${sample.reason} · 节点查询中断，采用已读完的字段")
@@ -86,7 +89,7 @@ internal class BatteryPowerSampler(private val context: Context) : AutoCloseable
         }
         val stats = statistics[direction]
         val currentTime = reading.currentMa?.let {
-            if (reading.averagedSeconds != null) currentAt
+            if (reading.averagedSeconds != null) counterAt
             else if (reading.currentSource?.startsWith("/sys/") == true) nodeAtNs else currentAt
         }
         val voltageTime = reading.voltageV?.let {

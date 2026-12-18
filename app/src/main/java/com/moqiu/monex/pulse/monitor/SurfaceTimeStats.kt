@@ -71,6 +71,8 @@ internal fun timeStatsDeltas(
     if (before.start != after.start || durationNs !in 400_000_000L..4_000_000_000L) return emptyList()
     return after.layers.values.mapNotNull { next ->
         val old = before.layers[next.name] ?: return@mapNotNull null
+        if (old.owner != null && old.owner != app.packageName || foreignComponent(next.name, app.packageName))
+            return@mapNotNull null
         val owner = next.owner ?: old.owner
         if (owner != null && owner != app.packageName) return@mapNotNull null
         if (owner == null && !layerBelongsTo(next.name, app.packageName)) return@mapNotNull null

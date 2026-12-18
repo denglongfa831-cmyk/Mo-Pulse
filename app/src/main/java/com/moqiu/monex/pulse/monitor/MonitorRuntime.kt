@@ -55,6 +55,7 @@ internal data class MonitorSample(
     val voltageAtNs: Long? = null,
     val temperatureAtNs: Long? = null,
     val powerAtNs: Long? = null,
+    val powerStartNs: Long? = null,
 )
 
 internal data class HudStatus(val allowed: Boolean = false, val mounted: Set<HudPreset> = emptySet(), val suppressed: Boolean = false)

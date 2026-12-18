@@ -81,8 +81,8 @@ internal val chartColors = listOf(Color(0xff007AFF), Color(0xff8958D6), Color(0x
 
 internal fun reportPlot(report: CaptureReport, metric: ChartMetric): List<PlotPoint> {
     val points = capturePlot(report.capture.points, metric)
-    if (metric != ChartMetric.Fps && metric != ChartMetric.Time) return points
-    val cuts = report.bands.filter { it.state == SamplingState.Interference }.flatMap { listOf(it.from, it.to) }
+    if (!report.isolated && metric != ChartMetric.Fps && metric != ChartMetric.Time) return points
+    val cuts = report.bands.filter { it.state == SamplingState.Interference || report.isolated && it.state == SamplingState.Uncertain }.flatMap { listOf(it.from, it.to) }
     if (cuts.isEmpty()) return points
     // Segment before downsampling so that even a short interruption cannot become a dashed bridge.
     var section = 0

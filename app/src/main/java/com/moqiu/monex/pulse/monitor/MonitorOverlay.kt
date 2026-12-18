@@ -78,6 +78,8 @@ private class MonitorOverlay(
     private var boundsChanged = true
     private var painted: OverlayOptions? = null
     private var lastDraw = 0L
+    private var lastApp: ForegroundApp? = null
+    private var hadFps = false
     private var safe = Rect()
     private val miniature = id == HudPreset.Mini
     private val landscape get() = safe.width() > safe.height()
@@ -128,7 +130,11 @@ private class MonitorOverlay(
             }
             if ((adjust || flagChange) && !dragging) place(settings)
             val now = elapsedMs()
-            if (adjust || now - lastDraw >= settings.period * 1000L || capture.active != lastCapture) {
+            val hasFps = state.frames.stats.liveFps != null
+            if (adjust || lastApp != state.frames.target || hasFps != hadFps ||
+                now - lastDraw >= settings.period * 1000L || capture.active != lastCapture) {
+                lastApp = state.frames.target
+                hadFps = hasFps
                 item.render(state, if (settings.charts.isEmpty()) emptyList() else chart, capture)
                 lastDraw = now
                 lastCapture = capture.active

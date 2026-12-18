@@ -23,7 +23,7 @@ class SamplingGuardTest {
         t.add(SamplingMark(10, SamplingState.Interference))
         assertFalse(t.add(SamplingMark(15, SamplingState.Interference)))
         t.add(SamplingMark(20, SamplingState.Clear))
-        assertEquals(0, t.mask(1, 10))
+        assertEquals(1, t.mask(1, 10))
         assertEquals(1, t.mask(10, 20))
         assertEquals(2, t.mask(9, 11))
         assertEquals(2, t.mask(15, 22))

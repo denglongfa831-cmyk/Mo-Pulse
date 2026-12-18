@@ -99,7 +99,7 @@ internal class ChargeCounterAverage {
         val kind = if (sign > 0) "充电功率 · 整机功耗暂不可用" else "电池侧放电功耗"
         return power.copy(currentMa = microAmps / 1000, watts = abs(microAmps) * power.voltageV / 1e6,
             reason = "$kind · 电量计实测 ${seconds} 秒平均",
-            source = "${reading.source} × 电池电压", averagedSeconds = seconds.toInt())
+            source = "${reading.source} × 电池电压", averagedSeconds = seconds.toInt(), powerStartNs = first.at * 1_000_000L)
     }
 }
 

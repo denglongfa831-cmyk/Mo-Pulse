@@ -49,7 +49,13 @@ internal fun focusedDisplay(output: String): String {
     return if (lines.isEmpty()) output else lines.joinToString("\n")
 }
 
+private val layerComponent = Regex("""(?<![\w.])([a-zA-Z][\w]*(?:\.[\w]+)+)/""")
+
+internal fun foreignComponent(name: String, packageName: String) =
+    layerComponent.findAll(name).any { it.groupValues[1] != packageName }
+
 internal fun layerBelongsTo(name: String, packageName: String): Boolean =
+    !foreignComponent(name, packageName) &&
     Regex("""(?<![\w.])${Regex.escape(packageName)}(?![\w.])""").containsMatchIn(name)
 
 internal fun isNativeLayer(name: String): Boolean =
@@ -84,7 +90,7 @@ internal fun renderLayerGroups(output: String, target: ForegroundApp): List<List
 }
 
 /** HWUI is a fallback only for attributable windows with actual display-present timestamps. */
-internal fun uiPresentTimes(output: String, target: ForegroundApp, nowNs: Long): List<Long> {
+internal fun uiPresentTimes(output: String, target: ForegroundApp, nowNs: Long, anchor: Long = 0): List<Long> {
     var ownedWindow = false
     var index = -1
     val windows = linkedMapOf<String, MutableList<Long>>()
@@ -99,13 +105,13 @@ internal fun uiPresentTimes(output: String, target: ForegroundApp, nowNs: Long):
             line.startsWith("Flags,") -> index = line.split(',').indexOf("DisplayPresentTime")
             ownedWindow && index > 0 && line.startsWith("0,") -> {
                 val time = line.split(',').getOrNull(index)?.toLongOrNull() ?: continue
-                if (time > 0 && time in (nowNs - 15_000_000_000)..(nowNs + 100_000_000)) {
+                if (time > 0 && (time == anchor || time in (nowNs - 15_000_000_000)..(nowNs + 100_000_000))) {
                     windows.getOrPut(window) { mutableListOf() }.add(time)
                 }
             }
         }
     }
-    return windows.values.filter { it.size >= 2 }.singleOrNull()?.distinct()?.sorted().orEmpty()
+    return windows.values.filter { it.size >= 2 || anchor in it }.singleOrNull()?.distinct()?.sorted().orEmpty()
 }
 
 internal data class StutterEvent(val presentedAtMonotonicNs: Long, val frameMs: Float, val thresholdMs: Float)
@@ -148,6 +154,7 @@ internal class FrameAccumulator {
     private var liveMs: Float? = null
     private var gap = false
     private var softThreshold = 50f
+    val hasPending get() = window.isNotEmpty()
 
     fun seed(times: List<Long>) {
         last = times.lastOrNull() ?: 0

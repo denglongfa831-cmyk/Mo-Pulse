@@ -41,9 +41,6 @@ internal fun Context.homePackage(): String? {
         ?.activityInfo?.packageName
 }
 
-internal fun ForegroundApp.isSystemDestination(home: String?) =
-    packageName == home || packageName.endsWith(".launcher") || activity.endsWith("RecentsActivity")
-
 internal fun samplingPreferences(context: Context) =
     context.getSharedPreferences("sampling", Context.MODE_PRIVATE)
 
@@ -53,13 +50,14 @@ internal data class CaptureState(
     val session: String? = null,
     val owner: String? = null,
     val startedAt: Long = 0,
-    val target: String? = null,
+    val external: Boolean = false,
     val label: String? = null,
     val seconds: Long = 0,
     val samples: Int = 0,
     val limitSeconds: Long? = null,
     val message: String? = null,
 ) {
+    val target get() = pinned?.packageName
     val active get() = session != null
     fun durationAt(now: Long): Long =
         (now - startedAt).coerceIn(0L, limitSeconds?.times(1000L) ?: Long.MAX_VALUE)
@@ -109,74 +107,93 @@ internal object CaptureRecorder {
         Unit
     }
 
-    suspend fun start(context: Context, owner: String, preferred: ForegroundApp?, name: String?, limitSeconds: Long? = null) = withContext(worker) {
+    private lateinit var gate: CaptureGate
+    private val pending = ArrayDeque<MonitorSample>()
+
+    suspend fun start(
+        context: Context, owner: String, external: Boolean, limitSeconds: Long? = null, prior: ForegroundApp? = null,
+    ) = withContext(worker) {
         if (mutable.value.active || (limitSeconds != null && limitSeconds !in 1L..599999L)) return@withContext
         runCatching {
             initialize(context)
             val id = UUID.randomUUID().toString()
             val time = elapsedMs()
             val guarded = samplingPreferences(context).getBoolean("guard", true)
-            val initial = preferred?.takeUnless { guarded &&
-                (it.isSystemDestination(context.homePackage()) || it.packageName == context.packageName) }
-            storage.create(id, time, initial?.packageName, name.takeIf { initial != null }, CaptureEnvironment.read(context))
-            if (guarded) storage.mark(id, SamplingMark(time * 1_000_000L, SamplingState.Uncertain))
+            storage.create(id, time, CaptureEnvironment.read(context))
+            val initial = prior?.takeIf { external && it.recordable(context.packageName, context.homePackage()) }
+            val label = initial?.let { app ->
+                runCatching {
+                    val pm = context.packageManager
+                    pm.getApplicationLabel(pm.getApplicationInfo(app.packageName, 0)).toString()
+                }.getOrNull()
+            }
+            if (initial != null) storage.pin(id, initial.packageName, label)
             start = time
+            gate = CaptureGate(time * 1_000_000L)
+            storage.mark(id, SamplingMark(gate.confirmed, SamplingState.Uncertain))
+            pending.clear()
             lastClockWrite = time
             lastTemperatureNs = null
             lastVoltageNs = null
-            mutable.value = CaptureState(guarded = guarded, pinned = initial, session = id, owner = owner, startedAt = time, limitSeconds = limitSeconds,
-                target = initial?.packageName, label = name.takeIf { initial != null })
+            mutable.value = CaptureState(guarded = guarded, external = external, session = id, owner = owner,
+                startedAt = time, limitSeconds = limitSeconds, pinned = initial, label = label)
         }.onFailure(::report)
         Unit
     }
 
-    suspend fun mark(capture: CaptureState, state: SamplingState) {
-        val id = capture.session ?: return
-        val mark = SamplingMark(android.os.SystemClock.elapsedRealtimeNanos(), state)
-        withContext(worker) {
-            if (mutable.value.session == id) storage.mark(id, mark)
+    suspend fun observe(capture: CaptureState, view: ForegroundSnapshot, own: String, home: String?, name: String?, at: Long) {
+        write(capture.session) { current, id ->
+            if (current.expired(at / 1_000_000L) || at <= gate.confirmed) return@write
+            val decision = view.decide(current.pinned, own, home, current.external, current.guarded)
+            if (current.pinned == null && decision.pinned != null) {
+                val app = decision.pinned
+                storage.pin(id, app.packageName, name)
+                mutable.update { it.copy(pinned = app, label = name) }
+            }
+            advance(id, at, decision.state)
         }
     }
 
-    suspend fun tick(sample: MonitorSample) = withContext(worker) {
-        val previous = mutable.value
-        val id = previous.session ?: return@withContext
+    suspend fun pause(capture: CaptureState, state: SamplingState, at: Long = android.os.SystemClock.elapsedRealtimeNanos()) {
+        write(capture.session) { _, id -> advance(id, at, state) }
+    }
+
+    private fun advance(id: String, at: Long, state: SamplingState) {
+        gate.observe(at, state).forEach { storage.mark(id, it) }
+        while (pending.isNotEmpty() && pending.first().elapsedNs <= gate.confirmed) append(id, pending.removeFirst())
+    }
+
+    suspend fun tick(session: String, sample: MonitorSample) = write(session) { current, id ->
         val time = sample.elapsedNs / 1_000_000L
-        if (sample.sessionId != previous.owner || time < start || previous.expired(time)) return@withContext
-        val target = sample.target?.packageName.takeIf { sample.frameAttempt || !previous.guarded }
-        val chosen = previous.target ?: target
-        val label = if (previous.target != null) previous.label else sample.targetName.takeIf { target != null }
-        val sameTarget = chosen != null && target == chosen
-        val offset = sample.frameElapsedOffsetNs
-        val skip = if (offset == null) 0 else sample.frameTimestampsNs.indices.takeWhile { i ->
-            sample.frameTimestampsNs[i] + offset - (sample.frameIntervalsMs[i] * 1_000_000.0).toLong() < start * 1_000_000L
-        }.size
-        val data = if (skip == 0) sample else {
-            val spans = sample.frameIntervalsMs.drop(skip)
-            val stamps = sample.frameTimestampsNs.drop(skip)
-            sample.copy(frameIntervalsMs = spans, frameTimestampsNs = stamps,
-                stutters = sample.stutters.filter { it.presentedAtMonotonicNs in stamps },
-                fps = if (spans.isEmpty()) null else 1000.0 * spans.size / spans.sumOf(Float::toDouble))
-        }
-        val framesFit = sameTarget && (data.frameIntervalsMs.isNotEmpty() ||
-            (data.frameWindowStartNs ?: Long.MAX_VALUE) >= start * 1_000_000L)
+        if (sample.sessionId != current.owner || time < start || current.expired(time)) return@write
+        // Bound the queue even if the privileged channel stops responding.
+        if (pending.size >= 12) advance(id, sample.elapsedNs, SamplingState.Uncertain)
+        if (sample.elapsedNs <= gate.confirmed) append(id, sample) else pending.addLast(sample)
+    }
+
+    private fun append(id: String, sample: MonitorSample) {
+        val previous = mutable.value
+        val stamp = sample.temperatureAtNs
+        val volts = sample.voltageAtNs
+        val voltageIsNew = volts == null || volts >= start * 1_000_000 && volts != lastVoltageNs
+        val tempIsNew = stamp == null || stamp >= start * 1_000_000 && stamp != lastTemperatureNs
+        val duration = previous.durationAt(sample.elapsedNs / 1_000_000L)
+        val valid = storage.append(id, duration, previous.target, sample.copy(
+            temperatureC = sample.temperatureC.takeIf { tempIsNew },
+            voltageV = sample.voltageV.takeIf { voltageIsNew },
+        ))
+        if (tempIsNew && sample.temperatureC != null) lastTemperatureNs = stamp
+        if (voltageIsNew && sample.voltageV != null) lastVoltageNs = volts
+        mutable.update { it.copy(seconds = maxOf(duration / 1000, it.seconds), samples = it.samples + if (valid) 1 else 0) }
+    }
+
+    private suspend fun write(session: String?, block: (CaptureState, String) -> Unit) = withContext(worker) {
+        val current = mutable.value
+        if (session == null || current.session != session) return@withContext
         try {
-            val stamp = sample.temperatureAtNs
-            val volts = sample.voltageAtNs
-            val voltageIsNew = volts == null || volts >= start * 1_000_000 && volts != lastVoltageNs
-            val tempIsNew = stamp == null || stamp >= start * 1_000_000 && stamp != lastTemperatureNs
-            storage.append(id, time - start, chosen, label, data.copy(
-                temperatureC = sample.temperatureC.takeIf { tempIsNew },
-                voltageV = sample.voltageV.takeIf { voltageIsNew },
-            ), framesFit)
-            if (tempIsNew && sample.temperatureC != null) lastTemperatureNs = stamp
-            if (voltageIsNew && sample.voltageV != null) lastVoltageNs = volts
-            mutable.update { current ->
-                current.copy(pinned = current.pinned ?: sample.target?.takeIf { sameTarget }, target = chosen, label = label, seconds = maxOf((time - start) / 1000, current.seconds),
-                    samples = current.samples + if (sameTarget) 1 else 0)
-            }
+            block(current, session)
         } catch (e: Exception) {
-            runCatching { storage.finish(id, previous.durationAt(elapsedMs()), true) }
+            runCatching { storage.finish(session, current.durationAt(elapsedMs()), true) }
             report(e)
             mutable.value = mutable.value.copy(session = null)
             runCatching { listed.value = storage.history() }
@@ -190,6 +207,8 @@ internal object CaptureRecorder {
         if (expectedSession != null && id != expectedSession) return@withContext
         val duration = previous.durationAt(elapsedMs())
         runCatching {
+            gate.close()?.let { storage.mark(id, it) }
+            while (pending.isNotEmpty()) append(id, pending.removeFirst())
             val saved = storage.finish(id, duration, interrupted)
             mutable.value = CaptureState(message = if (saved) null else "未获取有效性能数据")
             listed.value = storage.history()
@@ -230,7 +249,7 @@ internal object CaptureRecorder {
     }
 }
 
-internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "monitor-captures.db", null, 4) {
+internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "monitor-captures.db", null, 5) {
     private var timeline = SamplingTimeline()
 
     fun mark(id: String, mark: SamplingMark) {
@@ -248,6 +267,24 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
         db.execSQL("ALTER TABLE readings ADD COLUMN adjusted_fps REAL")
         db.execSQL("ALTER TABLE readings ADD COLUMN raw_fps REAL")
         db.execSQL("ALTER TABLE readings ADD COLUMN masked INTEGER NOT NULL DEFAULT 0")
+    }
+
+    private fun isolationSchema(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE captures ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE readings ADD COLUMN battery_mask INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE readings ADD COLUMN power_start_ns INTEGER")
+        // Raw observations remain in readings. Legacy rows have a zero mask.
+        db.execSQL("""
+            CREATE VIEW capture_stats AS SELECT capture,elapsed,sampled_at,layer,frame_gap,masked,
+                fps,adjusted_fps,raw_fps,count_window_ns,stutters,direction,power_window_s,power_source,
+                current_at_ns,voltage_at_ns,temperature_at_ns,power_at_ns,frame_attempt,power_attempt,
+                battery_mask,
+                CASE WHEN (battery_mask & $MASK_WATTS)=0 THEN watts END AS watts,
+                CASE WHEN (battery_mask & $MASK_CURRENT)=0 THEN current_ma END AS current_ma,
+                CASE WHEN (battery_mask & $MASK_VOLTAGE)=0 THEN voltage_v END AS voltage_v,
+                CASE WHEN (battery_mask & $MASK_TEMPERATURE)=0 THEN temperature END AS temperature
+            FROM readings
+        """.trimIndent())
     }
 
     init { setWriteAheadLoggingEnabled(true) }
@@ -284,12 +321,14 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
         db.execSQL("CREATE INDEX intervals_percentile ON intervals(capture, span DESC)")
         reportMigration.forEach(db::execSQL)
         samplingSchema(db)
+        isolationSchema(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion == 1) captureMigration.forEach(db::execSQL)
         if (oldVersion < 3) reportMigration.forEach(db::execSQL)
         if (oldVersion < 4) samplingSchema(db)
+        if (oldVersion < 5) isolationSchema(db)
     }
 
     fun recover() {
@@ -299,14 +338,21 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
         """.trimIndent())
     }
 
-    fun create(id: String, started: Long, target: String?, label: String?, env: CaptureEnvironment) {
+    fun pin(id: String, target: String, label: String?) {
+        val values = ContentValues().apply {
+            put("package_name", target)
+            put("label", label)
+        }
+        check(writableDatabase.update("captures", values, "id=? AND state='active' AND package_name IS NULL", arrayOf(id)) == 1)
+    }
+
+    fun create(id: String, started: Long, env: CaptureEnvironment) {
         timeline = SamplingTimeline()
         writableDatabase.insertOrThrow("captures", null, ContentValues().apply {
             put("id", id)
             put("created_at", System.currentTimeMillis())
             put("started_elapsed", started)
-            put("package_name", target)
-            put("label", label)
+            put("isolated", 1)
             put("state", "active")
             put("device_model", env.device)
             put("width_px", env.width)
@@ -321,50 +367,34 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
             arrayOf<Any>(duration, duration / 1000, id))
     }
 
-    fun append(id: String, duration: Long, target: String?, label: String?, sample: MonitorSample, framesFit: Boolean) {
+    fun append(id: String, duration: Long, target: String?, sample: MonitorSample): Boolean {
         val db = writableDatabase
+        val filter = timeline.filterSample(target, sample)
         db.beginTransactionNonExclusive()
         try {
-            db.update("captures", ContentValues().apply {
-                put("package_name", target)
-                put("label", label)
-            }, "id=? AND state='active'", arrayOf(id))
             touch(id, duration)
-            val masks = IntArray(sample.frameIntervalsMs.size) { i ->
-                val offset = sample.frameElapsedOffsetNs ?: return@IntArray 0
-                val end = (sample.frameTimestampsNs.getOrNull(i) ?: return@IntArray 0) + offset
-                timeline.mask(end - (sample.frameIntervalsMs[i] * 1_000_000.0).toLong(), end)
-            }
-            val counterMask = sample.countedWindowNs?.let {
-                val from = sample.frameWindowStartNs ?: (sample.elapsedNs - it)
-                timeline.mask(from, from + it)
-            } ?: 0
-            val masked = framesFit && (counterMask != 0 || masks.any { it != 0 })
-            fun rate(limit: Int): Double? {
-                if (masks.isEmpty()) return sample.fps.takeIf { counterMask <= limit }
-                val spans = sample.frameIntervalsMs.filterIndexed { i, _ -> masks[i] <= limit }
-                return if (spans.isEmpty()) null else 1000.0 * spans.size / spans.sumOf(Float::toDouble)
-            }
             val row = ContentValues().apply {
-                if (masked) {
-                    put("masked", 1)
-                    put("adjusted_fps", rate(0))
-                    put("raw_fps", rate(1))
+                put("battery_mask", filter.batteryMask)
+                put("power_start_ns", sample.powerStartNs)
+                if (filter.frameMask != 0) {
+                    put("masked", filter.frameMask)
+                    put("adjusted_fps", filter.validFps)
+                    put("raw_fps", filter.rawFps)
                 }
                 put("capture", id)
                 put("elapsed", sample.elapsedNs)
                 put("sampled_at", sample.elapsedNs)
-                put("package_name", sample.target?.packageName.takeIf { framesFit })
-                put("layer", sample.layer.takeIf { framesFit })
-                put("frame_source", sample.frameSource.takeIf { framesFit })
-                put("fps", sample.fps.takeIf { framesFit })
-                put("frame_gap", if (sample.frameAttempt && (!framesFit || sample.frameGap)) 1 else 0)
+                put("package_name", sample.target?.packageName)
+                put("layer", sample.layer)
+                put("frame_source", sample.frameSource)
+                put("fps", sample.fps)
+                put("frame_gap", if (sample.frameAttempt && (filter.frameMask != 0 || sample.frameGap)) 1 else 0)
                 put("watts", sample.watts)
                 put("direction", sample.direction.name.takeIf { sample.powerAttempt })
                 put("temperature", sample.temperatureC)
                 put("power_source", sample.powerSource)
-                put("stutters", if (framesFit) sample.stutters.size else 0)
-                put("count_window_ns", sample.countedWindowNs.takeIf { framesFit && sample.fps != null })
+                put("stutters", filter.stutters)
+                put("count_window_ns", sample.countedWindowNs.takeIf { sample.fps != null })
                 put("frame_attempt", if (sample.frameAttempt) 1 else 0)
                 put("power_attempt", if (sample.powerAttempt) 1 else 0)
                 put("current_ma", sample.currentMa)
@@ -380,7 +410,7 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
                 check(key - sample.elapsedNs < 8) { "Duplicate sample key" }
                 row.put("elapsed", ++key)
             }
-            if (framesFit && sample.frameIntervalsMs.isNotEmpty()) {
+            if (sample.frameIntervalsMs.isNotEmpty()) {
                 db.compileStatement("INSERT INTO intervals(capture, elapsed, ordinal, span, presented_ns, presented_elapsed_ns, mask) VALUES (?,?,?,?,?,?,?)").use { insert ->
                     insert.bindString(1, id)
                     insert.bindLong(2, key)
@@ -391,12 +421,13 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
                         rawTime?.let { insert.bindLong(5, it) } ?: insert.bindNull(5)
                         val aligned = rawTime?.let { t -> sample.frameElapsedOffsetNs?.let { t + it } }
                         aligned?.let { insert.bindLong(6, it) } ?: insert.bindNull(6)
-                        insert.bindLong(7, masks[index].toLong())
+                        insert.bindLong(7, filter.intervals[index].toLong())
                         insert.executeInsert()
                     }
                 }
             }
             db.setTransactionSuccessful()
+            return filter.validFps != null || sample.watts != null && filter.batteryMask and MASK_WATTS == 0
         } finally {
             db.endTransaction()
         }
@@ -444,7 +475,7 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
         ORDER BY c.created_at DESC, c.rowid DESC
     """.trimIndent(), null).use { c -> buildList { while (c.moveToNext()) add(readItem(c)) } }
 
-    fun detail(id: String, plots: Boolean = true, raw: Boolean = false): CaptureDetail? {
+    fun detail(id: String, plots: Boolean = true, raw: Boolean = false, rawPlot: Boolean = raw): CaptureDetail? {
         val filter = frameFilter(raw)
         val fps = fpsColumn(raw)
         val db = readableDatabase
@@ -463,15 +494,15 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
         ).use { it.moveToFirst(); it.doubleOrNull(0)?.takeIf { n -> n > 0 }?.let { n -> 1000.0 / n } } else null
         return db.rawQuery("""
             SELECT MAX($fps),MIN($fps),MAX(CASE WHEN direction=? THEN watts END),SUM(stutters),
-                   AVG(temperature),MAX(temperature),MIN(temperature),COUNT($fps),SUM(frame_attempt),
-                   COUNT(watts),SUM(power_attempt),COUNT(temperature)
-            FROM readings WHERE capture=?
+                   AVG(temperature),MAX(temperature),MIN(temperature),COUNT($fps),SUM(CASE WHEN (battery_mask & $MASK_OBSERVATION)=0 OR ($fps) IS NOT NULL THEN frame_attempt ELSE 0 END),
+                   COUNT(watts),SUM(CASE WHEN (battery_mask & $MASK_OBSERVATION)=0 THEN power_attempt ELSE 0 END),COUNT(temperature)
+            FROM capture_stats WHERE capture=?
         """.trimIndent(), arrayOf(header.item.powerDirection?.name.orEmpty(), id)).use { c ->
             c.moveToFirst()
             CaptureDetail(header.item, header.ended, header.interrupted, low, c.doubleOrNull(0), c.doubleOrNull(1),
                 c.doubleOrNull(2), c.getLong(3).takeIf { intervals.first > 0 }, c.doubleOrNull(4), c.doubleOrNull(5),
                 c.doubleOrNull(6), c.getInt(7), c.getInt(8), c.getInt(9), c.getInt(10), c.getInt(11), intervals.second,
-                if (plots) series(db, header, raw) else emptyList())
+                if (plots) series(db, header, rawPlot) else emptyList())
         }
     }
 
@@ -482,7 +513,7 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
           (SELECT MAX(span) FROM intervals i WHERE ${frameFilter(raw)} AND i.capture=r.capture AND i.elapsed=r.elapsed),
           r.frame_attempt,r.power_attempt,(r.frame_gap OR r.masked),r.layer,r.direction,r.current_ma,r.voltage_v,
           r.current_at_ns,r.voltage_at_ns,r.temperature_at_ns,r.power_at_ns
-        FROM readings r WHERE r.capture=? ORDER BY r.elapsed
+        FROM capture_stats r WHERE r.capture=? ORDER BY r.elapsed
     """.trimIndent(), arrayOf(header.item.id)).use { c ->
         buildList {
             while (c.moveToNext()) {
@@ -519,11 +550,11 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
             COALESCE((SELECT 1000.0*SUM(frames)/NULLIF(SUM(ms),0) FROM (
                 SELECT COUNT(*) frames,SUM(span) ms FROM intervals WHERE capture=c.id AND ${frameFilter(raw)}
                 UNION ALL SELECT SUM((${fpsColumn(raw)})*count_window_ns/1000000000.0),SUM(count_window_ns/1000000.0)
-                    FROM readings WHERE capture=c.id AND (${fpsColumn(raw)}) IS NOT NULL AND count_window_ns>0
-            )),(SELECT AVG(${fpsColumn(raw)}) FROM readings WHERE capture=c.id)),
-            (SELECT AVG(watts) FROM readings WHERE capture=c.id AND direction='Discharging'),
-            (SELECT AVG(watts) FROM readings WHERE capture=c.id AND direction='Charging'),
-            c.title,c.notes,c.favorite,(SELECT MAX(temperature) FROM readings WHERE capture=c.id)
+                    FROM capture_stats WHERE capture=c.id AND (${fpsColumn(raw)}) IS NOT NULL AND count_window_ns>0
+            )),(SELECT AVG(${fpsColumn(raw)}) FROM capture_stats WHERE capture=c.id)),
+            (SELECT AVG(watts) FROM capture_stats WHERE capture=c.id AND direction='Discharging'),
+            (SELECT AVG(watts) FROM capture_stats WHERE capture=c.id AND direction='Charging'),
+            c.title,c.notes,c.favorite,(SELECT MAX(temperature) FROM capture_stats WHERE capture=c.id)
         """.trimIndent()
     }
 }
@@ -544,7 +575,7 @@ internal val captureMigration = listOf(
     "UPDATE captures SET ended_at=created_at+duration_ms WHERE state!='active'",
 )
 
-internal const val captureHasData = """(EXISTS(SELECT 1 FROM readings WHERE capture=c.id AND (fps IS NOT NULL OR watts IS NOT NULL OR temperature IS NOT NULL))
+internal const val captureHasData = """(c.isolated=0 OR c.package_name IS NOT NULL) AND (EXISTS(SELECT 1 FROM readings WHERE capture=c.id AND (fps IS NOT NULL OR watts IS NOT NULL OR temperature IS NOT NULL))
      OR EXISTS(SELECT 1 FROM intervals WHERE capture=c.id))"""
 
 internal fun relativeCaptureSeconds(sampleNs: Long, startMs: Long, durationMs: Long): Double? {
