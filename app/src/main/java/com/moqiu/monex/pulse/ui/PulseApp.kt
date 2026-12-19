@@ -159,7 +159,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
             route = Route.Main
         }
     }
-    LaunchedEffect(rootKey) { motion.navigate(rootKey) }
+    LaunchedEffect(rootKey) { motion.navigate(rootKey, roots) }
 
     val pageCapture = if (optical && (modal != null || safety.busy)) rememberLayerBackdrop() else null
     PulseTheme(
@@ -356,7 +356,7 @@ private fun rememberPageScrolls(keys: Set<String>): Map<String, ScrollState> {
 }
 
 // The bar belongs to the primary scene. A detail sheet covers it naturally.
-// A tab-to-tab transition moves the two bodies inside the same scaffold.
+// Only the two tab bodies fade inside the stationary scaffold.
 @Composable
 private fun PulseScenes(
     motion: PageMotion, roots: Set<String>, tab: Tab, scrolls: Map<String, ScrollState>,
@@ -372,16 +372,7 @@ private fun PulseScenes(
     val navigation = rememberGlasmioNavigationScrollState(scrolls.getValue(tab.name))
     if (tabs.isNotEmpty()) {
         val switching = tabs.size == 2
-        // Finish the current spring, then honor the most recent tap. Never
-        // redirect a predictive gesture or mount a third body mid-animation.
-        var queuedTab by remember { mutableStateOf<Tab?>(null) }
-        if (settled && queuedTab != null) {
-            LaunchedEffect(queuedTab) {
-                val next = queuedTab
-                queuedTab = null
-                if (next != null && next != tab && activePage in roots) select(next)
-            }
-        }
+        val fading = motion.phase == BackPhase.Fading
         PageLayer(motion, motion.front in roots, transform = !switching) {
             val header = remember { GlasmioNavHeaderMotion(tab.name) }
             val colors = LocalGlassColors.current
@@ -394,12 +385,10 @@ private fun PulseScenes(
                             GlasmioNavigationBar(
                                 items = entries, selectedKey = tab, onExpand = navigation::expand,
                                 onSelected = { next ->
-                                    if (motion.phase == BackPhase.Idle) {
-                                        queuedTab = null
-                                        select(next)
-                                    } else if (switching && motion.phase == BackPhase.Entering) {
-                                        queuedTab = next
-                                    }
+                                    // Only forward tab changes can interrupt one another.
+                                    if (activePage in roots && next != tab &&
+                                        (motion.phase == BackPhase.Idle || motion.phase == BackPhase.Fading)
+                                    ) select(next)
                                 },
                                 compactProgress = navigation.compactProgress, compactSize = 44.dp,
                                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -415,7 +404,10 @@ private fun PulseScenes(
                         Box(Modifier.fillMaxSize().nestedScroll(navigation.nestedScrollConnection)) {
                             tabs.forEach { page ->
                                 key(page) {
-                                    PageLayer(motion, !switching || page == motion.front, transform = switching) {
+                                    PageLayer(
+                                        motion, !switching || page == motion.front,
+                                        transform = switching, fade = fading,
+                                    ) {
                                         PageBackdrop(active = page == motion.front, settled = settled) { content(page) }
                                     }
                                 }
