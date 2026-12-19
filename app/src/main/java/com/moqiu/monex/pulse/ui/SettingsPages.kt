@@ -360,7 +360,7 @@ internal fun GlassPage(
     }
     io.github.neoruaa.glasmio.glass.GlassSurface(Modifier.fillMaxWidth(), shape = Pill) {
         Box(Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
-            DisplayToggleRow("滑动时降级", reduceGlassOnScroll, enabled, onToggleScroll)
+            DisplayToggleRow("动态降级", reduceGlassOnScroll, enabled, onToggleScroll)
         }
     }
 }

@@ -3,7 +3,6 @@ package com.moqiu.monex.pulse.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -43,32 +42,31 @@ internal fun ComparePage(ids: List<String>, close: () -> Unit) {
     var image by rememberSaveable { mutableStateOf(false) }
     var full by rememberSaveable { mutableStateOf(false) }
     var linked by rememberSaveable { mutableStateOf(true) }
-    val reports = result
-    if (reports == null || reports.size !in 2..4) {
-        ReportDialog("性能对比", close) {
+    // Keep a single dialog and back transaction as the asynchronous read completes.
+    ReportDialog("性能对比", close, wide = (result?.size ?: 0) in 2..4) {
+        val reports = result
+        if (reports == null || reports.size !in 2..4) {
             StatusLine(Glyph.Compare, if (reports == null) "正在读取性能记录" else "至少需要两条有效性能记录", error = reports != null)
+            return@ReportDialog
         }
-        return
-    }
-    val overlay by produceState(emptyMap<ChartMetric, List<PlotSeries>>(), reports) {
-        value = withContext(Dispatchers.Default) {
-            listOf(ChartMetric.Fps, ChartMetric.Watts, ChartMetric.Time, ChartMetric.Temperature).associateWith { metric ->
-                reports.mapIndexedNotNull { index, report ->
-                    reportPlot(report, metric).takeIf { points -> points.any { it.value != null } }?.let {
-                        PlotSeries(report.item.displayTitle, it, index)
+        val overlay by produceState(emptyMap<ChartMetric, List<PlotSeries>>(), reports) {
+            value = withContext(Dispatchers.Default) {
+                listOf(ChartMetric.Fps, ChartMetric.Watts, ChartMetric.Time, ChartMetric.Temperature).associateWith { metric ->
+                    reports.mapIndexedNotNull { index, report ->
+                        reportPlot(report, metric).takeIf { points -> points.any { it.value != null } }?.let {
+                            PlotSeries(report.item.displayTitle, it, index)
+                        }
                     }
-                }
-            }.filterValues { it.isNotEmpty() }
+                }.filterValues { it.isNotEmpty() }
+            }
         }
-    }
-    val selectedMetric = chartMetric.takeIf(overlay::containsKey) ?: overlay.keys.firstOrNull()
-    val duration = remember(reports) { (reports.maxOf { it.item.durationMs } / 1000.0).coerceAtLeast(.001) }
-    val shared = rememberReportAxis(duration, ids)
-    val separate = reportMetricAxes(duration, ids, ChartMetric.entries)
-    val lines = overlay[selectedMetric].orEmpty().filter { it.style !in hidden }
-    val base = baseline.coerceIn(reports.indices)
+        val selectedMetric = chartMetric.takeIf(overlay::containsKey) ?: overlay.keys.firstOrNull()
+        val duration = remember(reports) { (reports.maxOf { it.item.durationMs } / 1000.0).coerceAtLeast(.001) }
+        val shared = rememberReportAxis(duration, ids)
+        val separate = reportMetricAxes(duration, ids, ChartMetric.entries)
+        val lines = overlay[selectedMetric].orEmpty().filter { it.style !in hidden }
+        val base = baseline.coerceIn(reports.indices)
 
-    ReportDialog("性能对比", close, wide = true) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             DisplaySectionTitle("${reports.size} 条性能记录", Modifier.weight(1f))
             ReportIconButton(Glyph.Picture, "生成对比图片") { image = true }
@@ -118,17 +116,17 @@ internal fun ComparePage(ids: List<String>, close: () -> Unit) {
             }
         } else Caption("暂无可绘制的对比数据")
         Caption("比较结果需结合各条记录的设置、时长与测试场景。")
-    }
-    if (image) {
-        ReportImagePage(reports, base, close = { image = false })
-    }
-    if (full && selectedMetric != null) {
-        ReportDialog("全屏对比曲线", { full = false }, wide = true, compact = true) {
-            ReportTabs(overlay.keys.map(ChartMetric::label), overlay.keys.indexOf(selectedMetric)) {
-                chartMetric = overlay.keys.elementAt(it)
+        if (image) {
+            ReportImagePage(reports, base, close = { image = false })
+        }
+        if (full && selectedMetric != null) {
+            ReportDialog("全屏对比曲线", { full = false }, wide = true, compact = true) {
+                ReportTabs(overlay.keys.map(ChartMetric::label), overlay.keys.indexOf(selectedMetric)) {
+                    chartMetric = overlay.keys.elementAt(it)
+                }
+                if (lines.isEmpty()) StatusLine(Glyph.Pulse, "没有可见曲线", "打开下方记录或选择其他指标。")
+                else ProfessionalChart(selectedMetric, lines, if (linked) shared else separate.getValue(selectedMetric), full = true)
             }
-            if (lines.isEmpty()) StatusLine(Glyph.Pulse, "没有可见曲线", "打开下方记录或选择其他指标。")
-            else ProfessionalChart(selectedMetric, lines, if (linked) shared else separate.getValue(selectedMetric), full = true)
         }
     }
 }
@@ -167,7 +165,7 @@ private fun ComparisonValues(reports: List<CaptureReport>, base: Int, selected: 
     DisplayCard {
         val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val rowHeight = 72.dp * scale
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 11.dp, vertical = 7.dp),
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberGlassScrollState()).padding(horizontal = 11.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             val metrics = if (more) compareMetrics else summaryMetrics
             Column(Modifier.width(106.dp * scale)) {

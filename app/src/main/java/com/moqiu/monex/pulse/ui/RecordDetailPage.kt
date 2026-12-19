@@ -23,7 +23,7 @@ private enum class ReportAction { Edit, Image, Export, Delete, Help }
 internal fun RecordDetailPage(id: String, onDeleted: () -> Unit, onCompare: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val history by CaptureRecorder.history.collectAsState()
+    val history by CaptureRecorder.history.pageState()
     var loaded by remember(id) { mutableStateOf(false) }
     var report by remember(id) { mutableStateOf<CaptureReport?>(null) }
     var action by rememberSaveable(id) { mutableStateOf<ReportAction?>(null) }
@@ -40,12 +40,14 @@ internal fun RecordDetailPage(id: String, onDeleted: () -> Unit, onCompare: (Str
     }
     val item = history.find { it.id == id } ?: result.item
     val capture = result.capture
-    val summary = listOf(
-        result.frames.first { it.label == "平均 FPS" }.copy(label = "平均帧率"),
-        result.power.first { it.label == "平均功耗" },
-        result.frames.first { it.label == "1% Low" },
-        result.temperature.first { it.label == "最高温度" }.copy(label = "最高电池温度"),
-    )
+    val summary = remember(result) {
+        listOf(
+            result.frames.first { it.label == "平均 FPS" }.copy(label = "平均帧率"),
+            result.power.first { it.label == "平均功耗" },
+            result.frames.first { it.label == "1% Low" },
+            result.temperature.first { it.label == "最高温度" }.copy(label = "最高电池温度"),
+        )
+    }
 
     Row(Modifier.fillMaxWidth().padding(start = 2.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

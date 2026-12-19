@@ -2,7 +2,10 @@ package com.moqiu.monex.pulse.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
@@ -181,7 +184,7 @@ private fun Reading(state: State<MonitorState>, label: String, unit: String = ""
 internal fun QuickCapturePanel() {
     val context = LocalContext.current
     val state by remember { CaptureRecorder.state.map { it.copy(samples = 0) }.distinctUntilChanged() }
-        .collectAsStateWithLifecycle(CaptureRecorder.state.value.copy(samples = 0))
+        .whilePageLive(CaptureRecorder.state.value.copy(samples = 0))
     val service = monitorStatus()
     val start = rememberMonitorStart()
     Panel {
@@ -207,5 +210,17 @@ internal data class ServiceStatus(val running: Boolean, val initializing: Boolea
 internal fun monitorStatus(): ServiceStatus {
     fun status(state: MonitorState) = ServiceStatus(state.running, state.initializing, state.message)
     val changes = remember { MonitorRuntime.state.map(::status).distinctUntilChanged() }
-    return changes.collectAsStateWithLifecycle(status(MonitorRuntime.state.value)).value
+    return changes.whilePageLive(status(MonitorRuntime.state.value)).value
+}
+
+// Stop only these UI collectors. The services and their sample streams stay live.
+@Composable
+private fun <T> Flow<T>.whilePageLive(initial: T): State<T> {
+    val live = LocalPageLive.current
+    val owner = LocalLifecycleOwner.current
+    return produceState(initial, this, live, owner) {
+        if (live) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            this@whilePageLive.collect { value = it }
+        }
+    }
 }

@@ -4,7 +4,6 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -174,6 +173,16 @@ internal fun ReportDialog(
 ) {
     // ComponentDialog owns a distinct dispatcher. Register inside that window
     // and leave its caller mounted underneath, including nested chart previews.
+    // Prepare the first off-screen pose before the dialog can draw. Register
+    // with the owner's theme so both windows stay reduced through settlement.
+    val motion = remember { PageMotion("owner") }
+    val entry = remember(motion) { checkNotNull(motion.beginEntry("report")) }
+    TrackGlassActivity { motion.moving }
+    val owner = LocalReportWindows.current
+    DisposableEffect(owner) {
+        if (owner != null) owner.intValue++
+        onDispose { if (owner != null) owner.intValue-- }
+    }
     Dialog(onDismissRequest = {}, properties = DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
         dismissOnBackPress = false, dismissOnClickOutside = false,
@@ -183,15 +192,15 @@ internal fun ReportDialog(
             window?.setDimAmount(0f)
             window?.setWindowAnimations(0)
         }
-        val motion = remember { PageMotion("report") }
+        LaunchedEffect(motion) { motion.completeEntry(entry) }
         val requestClose = PageBackHandler(motion, "report", "owner", canClose, close)
         val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         Box(Modifier.fillMaxSize().drawBehind {
-            drawRect(Color.Black, alpha = motion.pose(false).dim)
+            drawRect(Color.Black, alpha = motion.dim)
         }) {
             PageLayer(motion, foreground = true) {
-                val scroll = rememberScrollState()
-                PageBackdrop(reduction = rememberScrollReduction(scroll)) {
+                val scroll = rememberGlassScrollState()
+                PageBackdrop(settled = !motion.moving, separateWindow = true) {
                     Box(Modifier.fillMaxSize().imePadding()) {
                         PulsePage(
                             title = title, bottom = bottom, compact = compact, scroll = scroll,

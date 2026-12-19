@@ -2,6 +2,10 @@ package com.moqiu.monex.pulse.ui
 
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
+import io.github.neoruaa.glasmio.glass.render.backdrops.conditionalLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.glass.navigationGlassBackground
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -14,6 +18,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -109,13 +116,11 @@ internal fun PulseTheme(
         shapes = shapes,
         appearance = GlassAppearance(liquidGlassEnabled = optical, reduceTransparency = !optical, glassDiffusion = glassDiffusion.coerceIn(0f, 1f)),
     ) {
-        val appearance = LocalGlassAppearance.current
-        CompositionLocalProvider(
-            LocalPulseColors provides colors,
-            LocalScrollGlassBase provides appearance.takeIf { reduceGlassOnScroll && it.usesRefraction },
-        ) {
-            GlasmioIconProvider(resolver = PulseIcons) {
-                if (windowContent) content() else PulseBackdropProvider(pageCapture, content = content)
+        CompositionLocalProvider(LocalPulseColors provides colors) {
+            DynamicGlass(reduceGlassOnScroll) {
+                GlasmioIconProvider(resolver = PulseIcons) {
+                    if (windowContent) content() else PulseBackdropProvider(pageCapture, content = content)
+                }
             }
         }
     }
@@ -127,6 +132,8 @@ internal fun PulseColors.wallpaper() = Brush.verticalGradient(
     .58f to background,
     1f to androidx.compose.ui.graphics.lerp(background, blueTint, .045f),
 )
+
+private val LocalWallpaper = compositionLocalOf<LayerBackdrop?> { null }
 
 @Composable
 internal fun PulseBackdropProvider(pageCapture: LayerBackdrop?, content: @Composable () -> Unit) {
@@ -140,7 +147,33 @@ internal fun PulseBackdropProvider(pageCapture: LayerBackdrop?, content: @Compos
         },
     ) { scene ->
         val overlay = if (pageCapture != null && enabled) rememberSharedGlassBackdrop(scene, pageCapture) else scene
-        CompositionLocalProvider(LocalGlassBackdrop provides scene, LocalBlurBackdrop provides overlay, content = content)
+        CompositionLocalProvider(LocalWallpaper provides scene, LocalBlurBackdrop provides overlay, content = content)
+    }
+}
+
+// Glasmio 0.1.7 keeps coordinates attached even with recording disabled.
+// Only the host writes the full-window wallpaper. Each equally sized animated
+// page reads those same pixels in its own local space (including edge insets).
+// Never pass a page body or a different window's layer as this source.
+@android.annotation.SuppressLint("RestrictedApi")
+@Composable
+internal fun PageWallpaper(capture: LayerBackdrop?, content: @Composable () -> Unit) {
+    val wallpaper = checkNotNull(LocalWallpaper.current)
+    val scene = rememberLayerBackdrop(graphicsLayer = wallpaper.graphicsLayer)
+    val overlay = if (capture != null) rememberSharedGlassBackdrop(scene, capture) else scene
+    // Pinned pages paint their full body except for horizontal safe insets.
+    // Replay the already recorded wallpaper behind those margins in landscape.
+    val safe = WindowInsets.safeDrawing
+    val direction = LocalLayoutDirection.current
+    Box(Modifier.fillMaxSize().drawBehind {
+        if (safe.getLeft(this, direction) > 0 || safe.getRight(this, direction) > 0) {
+            drawLayer(wallpaper.graphicsLayer)
+        }
+    }.conditionalLayerBackdrop(scene, captureEnabled = false)
+        .trackBackdropPosition(scene)) {
+        GlasmioBackdropProvider(scene) {
+            CompositionLocalProvider(LocalBlurBackdrop provides overlay, content = content)
+        }
     }
 }
 

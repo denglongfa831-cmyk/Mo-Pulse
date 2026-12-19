@@ -7,7 +7,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
@@ -91,7 +90,7 @@ internal fun DisplaySegmentedTrack(
     val textWidth = remember(labels, measurer, density) {
         labels.maxOf { measurer.measure(it, TextStyle(fontSize = Type.Label.size.sp, fontWeight = FontWeight.Medium)).size.width }
     }
-    val scroll = rememberScrollState()
+    val scroll = rememberGlassScrollState()
     val items = remember(labels) { labels.mapIndexed { index, label -> index to label } }
     BoxWithConstraints(Modifier.fillMaxWidth().clip(Pill).padding(2.dp)) {
         val cell = maxOf(maxWidth / labels.size, Rhythm.tap, with(density) { textWidth.toDp() } + 16.dp)
@@ -153,10 +152,12 @@ internal fun DisplayToggleRow(title: String, checked: Boolean, enabled: Boolean 
 @Composable
 internal fun DisplayRestoreMenu(canRestore: (DisplayRestore) -> Boolean, onRestore: (DisplayRestore) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
+    if (expanded) RequirePageCapture()
     GlasmioMenu(
         expanded = expanded, onExpandedChange = { expanded = it }, itemCount = DisplayRestore.entries.size,
         anchor = { open -> ToolbarButton(Glyph.More, "更多显示选项", open) },
     ) { _, close ->
+        RequirePageCapture() // Keep sampling through the closing morph.
         DisplayRestore.entries.forEachIndexed { index, item ->
             val enabled = canRestore(item)
             GlasmioListRow(

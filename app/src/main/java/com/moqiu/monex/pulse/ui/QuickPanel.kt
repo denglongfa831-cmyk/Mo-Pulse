@@ -211,7 +211,7 @@ private fun RateChoices(session: DisplaySession, allowed: Boolean) {
         Txt("刷新率", Type.Label, Modifier.weight(1f))
         Caption(if (rate.writing) "正在核对…" else displayedNumber(actual)?.let { "${formatHz(it)} Hz" } ?: "不可用")
     }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberGlassScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
         QuickKey("系统默认", active = !rate.hasReceipt && !rate.writing, enabled = write && rate.hasReceipt) {
             session.rates.select(null)
         }
@@ -261,7 +261,7 @@ private fun MonitorToggle(showing: Boolean, allowed: Boolean) {
 @Composable
 private fun DurationChoices(limit: Long?, choose: (Long?) -> Unit, edit: () -> Unit) {
     val custom = limit != null && limit != 300L && limit != 600L
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberGlassScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
         QuickKey("不限时", active = limit == null) { choose(null) }
         QuickKey("5 分钟", active = limit == 300L) { choose(300L) }
         QuickKey("10 分钟", active = limit == 600L) { choose(600L) }

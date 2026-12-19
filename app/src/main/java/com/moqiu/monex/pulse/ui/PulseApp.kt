@@ -91,7 +91,6 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
     var licenseFile by rememberSaveable { mutableStateOf("") }
     var modal by rememberSaveable { mutableStateOf<Modal?>(null) }
     val holder = rememberSaveableStateHolder()
-    val pageCapture = rememberLayerBackdrop()
     val usable = permissions.usable(preferences.mode)
     val mode = preferences.mode
     LaunchedEffect(mode, usable) {
@@ -141,7 +140,8 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
     }
     // Both navigation scenes may be mounted during a swipe. Never attach the
     // same ScrollState to two different pages, even on a canceled pop.
-    val scrolls = (roots + Route.entries.map { it.name }).associateWith { rememberScrollState() }
+    val keys = remember { roots + Route.entries.map { it.name } }
+    val scrolls = rememberPageScrolls(keys)
     // Reopening a different document should not inherit the previous reading position.
     fun resetScroll(key: Route) {
         val scroll = scrolls.getValue(key.name)
@@ -161,6 +161,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
     }
     LaunchedEffect(rootKey) { motion.navigate(rootKey) }
 
+    val pageCapture = if (optical && (modal != null || safety.busy)) rememberLayerBackdrop() else null
     PulseTheme(
         dark, optical, pageCapture, glassDiffusion = preferences.glassDiffusion,
         reduceGlassOnScroll = preferences.reduceGlassOnScroll,
@@ -168,7 +169,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
         Box(Modifier.fillMaxSize()) {
             // Only root-level sheets need a capture of the entire stage. Page
             // controls and the bar have closer, independent sources.
-            val capture = if (optical && (modal != null || safety.busy)) {
+            val capture = if (pageCapture != null) {
                 Modifier.layerBackdrop(pageCapture, reuseContent = true).trackBackdropPosition(pageCapture)
             } else Modifier
             Box(Modifier.fillMaxSize().then(capture)) {
@@ -225,7 +226,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                             overlayParent = Route.Main
                                             route = Route.Overlay
                                         }, { tab = Tab.Records }, { route = Route.Chart }, { route = Route.MonitorDetails },
-                                            display.field { it.refreshHz.value }, { route = Route.Smart })
+                                            devices.display.pageState().field { it.refreshHz.value }, { route = Route.Smart })
                                     }
                                     Route.Smart.name -> SmartSettingsPage {
                                         resetScroll(Route.SmartApps)
@@ -263,7 +264,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                         else MonitoringAccessRequired(mode) { permissionPage(Route.Chart) }
                                     }
                                     Route.MonitorDetails.name -> {
-                                        if (permissions.verified(mode)) MonitorDetails(display.field { it.refreshHz.value })
+                                        if (permissions.verified(mode)) MonitorDetails(devices.display.pageState().field { it.refreshHz.value })
                                         else MonitoringAccessRequired(mode) { permissionPage(Route.MonitorDetails) }
                                     }
                                     Route.RecordDetail.name -> {
@@ -348,6 +349,12 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
     }
 }
 
+@Composable
+private fun rememberPageScrolls(keys: Set<String>): Map<String, ScrollState> {
+    val states = keys.map { rememberScrollState() }
+    return remember(keys) { keys.zip(states).toMap() }
+}
+
 // The bar belongs to the primary scene. A detail sheet covers it naturally.
 // A tab-to-tab transition moves the two bodies inside the same scaffold.
 @Composable
@@ -356,13 +363,25 @@ private fun PulseScenes(
     activePage: String,
     select: (Tab) -> Unit, content: @Composable (String) -> Unit,
 ) {
-    val reduction = rememberScrollReduction(scrolls.getValue(activePage))
-    fun reductionFor(page: String) = if (page == activePage) reduction else null
+    TrackGlassActivity {
+        motion.front != activePage || motion.moving || scrolls.values.any { it.isScrollInProgress }
+    }
+    val settled = !motion.moving && motion.front == activePage
     val pages = listOfNotNull(motion.behind, motion.front)
     val tabs = pages.filter { it in roots }
     val navigation = rememberGlasmioNavigationScrollState(scrolls.getValue(tab.name))
     if (tabs.isNotEmpty()) {
         val switching = tabs.size == 2
+        // Finish the current spring, then honor the most recent tap. Never
+        // redirect a predictive gesture or mount a third body mid-animation.
+        var queuedTab by remember { mutableStateOf<Tab?>(null) }
+        if (settled && queuedTab != null) {
+            LaunchedEffect(queuedTab) {
+                val next = queuedTab
+                queuedTab = null
+                if (next != null && next != tab && activePage in roots) select(next)
+            }
+        }
         PageLayer(motion, motion.front in roots, transform = !switching) {
             val header = remember { GlasmioNavHeaderMotion(tab.name) }
             val colors = LocalGlassColors.current
@@ -370,19 +389,25 @@ private fun PulseScenes(
                 GlasmioNavigationScaffold(
                     motion = header, header = { GlasmioHeaderSpec(title = "") },
                     bottomBar = {
-                        ScrollGlass(if (activePage in roots) reduction else null) {
-                            CompositionLocalProvider(LocalGlassColors provides colors) {
-                                val entries = remember { Tab.entries.map { GlasmioTabItem(it, it.label, it.icon) } }
-                                GlasmioNavigationBar(
-                                    items = entries, selectedKey = tab, onSelected = { if (motion.phase == BackPhase.Idle) select(it) }, onExpand = navigation::expand,
-                                    compactProgress = navigation.compactProgress, compactSize = 44.dp,
-                                    modifier = Modifier.align(Alignment.BottomCenter)
-                                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                                        .windowInsetsPadding(WindowInsets.systemGestures.only(WindowInsetsSides.Horizontal))
-                                        .imePadding().padding(horizontal = Rhythm.page, vertical = 8.dp)
-                                        .widthIn(max = 420.dp).fillMaxWidth(),
-                                )
-                            }
+                        CompositionLocalProvider(LocalGlassColors provides colors) {
+                            val entries = remember { Tab.entries.map { GlasmioTabItem(it, it.label, it.icon) } }
+                            GlasmioNavigationBar(
+                                items = entries, selectedKey = tab, onExpand = navigation::expand,
+                                onSelected = { next ->
+                                    if (motion.phase == BackPhase.Idle) {
+                                        queuedTab = null
+                                        select(next)
+                                    } else if (switching && motion.phase == BackPhase.Entering) {
+                                        queuedTab = next
+                                    }
+                                },
+                                compactProgress = navigation.compactProgress, compactSize = 44.dp,
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                                    .windowInsetsPadding(WindowInsets.systemGestures.only(WindowInsetsSides.Horizontal))
+                                    .imePadding().padding(horizontal = Rhythm.page, vertical = 8.dp)
+                                    .widthIn(max = 420.dp).fillMaxWidth(),
+                            )
                         }
                     },
                 ) {
@@ -391,7 +416,7 @@ private fun PulseScenes(
                             tabs.forEach { page ->
                                 key(page) {
                                     PageLayer(motion, !switching || page == motion.front, transform = switching) {
-                                        PageBackdrop(page, active = page == motion.front, reduction = reductionFor(page)) { content(page) }
+                                        PageBackdrop(active = page == motion.front, settled = settled) { content(page) }
                                     }
                                 }
                             }
@@ -404,34 +429,53 @@ private fun PulseScenes(
     pages.filterNot { it in roots }.forEach { page ->
         key(page) {
             PageLayer(motion, page == motion.front) {
-                PageBackdrop(page, active = page == motion.front, reduction = reductionFor(page)) { content(page) }
+                PageBackdrop(active = page == motion.front, settled = settled) { content(page) }
             }
         }
     }
 }
 
 internal val LocalPageActive = compositionLocalOf { true }
+internal val LocalPageLive = compositionLocalOf { true }
+internal val LocalReportWindows = compositionLocalOf<MutableIntState?> { null }
+
+// A sheet or menu needs the rendered page, not just its wallpaper. Count
+// consumers so closing one cannot detach the source of a second overlay.
+private val LocalPageCaptureReady = compositionLocalOf { false }
+private val LocalPageOverlays = compositionLocalOf<MutableIntState?> { null }
+
+@Composable
+internal fun RequirePageCapture(): Boolean {
+    val users = LocalPageOverlays.current ?: return true
+    DisposableEffect(users) {
+        users.intValue++
+        onDispose { users.intValue-- }
+    }
+    return !LocalGlassAppearance.current.usesBackdrop || LocalPageCaptureReady.current
+}
 
 @Composable
 internal fun PageBackdrop(
-    page: String? = null, active: Boolean = true, reduction: State<Boolean>? = null,
-    content: @Composable () -> Unit,
+    active: Boolean = true, settled: Boolean = true, separateWindow: Boolean = false, content: @Composable () -> Unit,
 ) {
-    // These routes have no page-local menu, sheet or alert. The toolbar,
-    // navigation and control lenses still use their independent sources.
-    val needsOverlay = when (page) {
-        Tab.Home.name, Tab.Monitor.name, Route.Chart.name, Route.MonitorDetails.name,
-        Route.About.name, Route.License.name, Route.Glass.name, Route.SmartApps.name -> false
-        else -> true
-    }
-    val capture = if (needsOverlay && LocalGlassAppearance.current.usesBackdrop) rememberLayerBackdrop() else null
-    PulseBackdropProvider(capture) {
+    val users = remember { mutableIntStateOf(0) }
+    val reports = remember { mutableIntStateOf(0) }
+    val capture = if (users.intValue > 0 && LocalGlassAppearance.current.usesBackdrop) rememberLayerBackdrop() else null
+    val body: @Composable () -> Unit = {
         val source = if (capture == null) Modifier else Modifier
             .layerBackdrop(capture, reuseContent = true).trackBackdropPosition(capture)
         Box(Modifier.fillMaxSize().then(source)) {
-            CompositionLocalProvider(LocalPageActive provides active) { ScrollGlass(reduction, content) }
+            CompositionLocalProvider(
+                LocalPageActive provides active,
+                LocalPageLive provides (active && settled && reports.intValue == 0),
+                LocalReportWindows provides reports,
+                LocalPageOverlays provides users,
+                LocalPageCaptureReady provides (capture != null),
+                content = content,
+            )
         }
     }
+    if (separateWindow) PulseBackdropProvider(capture, body) else PageWallpaper(capture, body)
 }
 
 @Composable

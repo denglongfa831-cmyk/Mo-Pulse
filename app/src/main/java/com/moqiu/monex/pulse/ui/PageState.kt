@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 // Keep the last frame mounted during navigation, including a cancelled back swipe.
 @Composable
 internal fun <T> StateFlow<T>.pageState(numbers: Boolean = false): State<T> {
-    val active = LocalPageActive.current
+    val active = LocalPageLive.current
     val owner = LocalLifecycleOwner.current
     val shown = remember(this) { mutableStateOf(value) }
     LaunchedEffect(this, owner, active, numbers) {
@@ -31,7 +31,7 @@ internal fun <T, R> State<T>.field(selector: (T) -> R): R =
 @Composable
 internal fun <T> displayedNumber(current: T, source: Any? = Unit): T {
     val latest = rememberUpdatedState(current)
-    val active = LocalPageActive.current
+    val active = LocalPageLive.current
     val owner = LocalLifecycleOwner.current
     val shown = remember(source) { mutableStateOf(current) }
     LaunchedEffect(owner, active, source) {

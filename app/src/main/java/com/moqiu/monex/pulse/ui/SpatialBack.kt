@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -34,9 +34,12 @@ internal fun pagePose(travel: Float, rightEdge: Boolean, front: Boolean): PagePo
     val lift = (t / TRACK_LIMIT).coerceAtMost(1f)
     val sign = if (rightEdge) -1f else 1f
     if (front) return PagePose(sign * t, 1f - .10f * lift, 28f * lift, 0f)
-    val covered = (1f - lift * .72f - t * .28f).coerceIn(0f, 1f)
+    val covered = coveredFraction(t)
     return PagePose(0f, 1f + .045f * covered, 0f, .18f * covered)
 }
+
+private fun coveredFraction(t: Float) =
+    (1f - (t / TRACK_LIMIT).coerceAtMost(1f) * .72f - t * .28f).coerceIn(0f, 1f)
 
 internal enum class BackPhase { Idle, Tracking, Restoring, Leaving, Entering }
 
@@ -50,11 +53,13 @@ internal class PageMotion(initial: String) {
         private set
     var phase by mutableStateOf(BackPhase.Idle)
         private set
+    val moving by derivedStateOf(structuralEqualityPolicy()) { phase != BackPhase.Idle }
     private var travel by mutableFloatStateOf(0f)
     private var rightEdge by mutableStateOf(false)
     private var generation = 0L
 
     fun pose(foreground: Boolean) = pagePose(travel, rightEdge, foreground)
+    val dim: Float get() = .18f * coveredFraction(travel)
 
     fun start(destination: String): Long? {
         if (destination == front) return null
@@ -105,15 +110,23 @@ internal class PageMotion(initial: String) {
         scope.launch { settle(token, valid, pop) }
     }
 
-    suspend fun navigate(destination: String) {
-        if (destination == front) return
+    fun beginEntry(destination: String): Long? {
+        if (destination == front) return null
         val token = ++generation
         behind = front
         front = destination
         phase = BackPhase.Entering
         rightEdge = false
         travel = 1f
-        settle(token, { true }, {})
+        return token
+    }
+
+    suspend fun completeEntry(token: Long) {
+        if (token == generation && phase == BackPhase.Entering) settle(token, { true }, {})
+    }
+
+    suspend fun navigate(destination: String) {
+        completeEntry(beginEntry(destination) ?: return)
     }
 }
 
@@ -150,25 +163,30 @@ internal fun PageBackHandler(
 
 @Composable
 internal fun PageLayer(motion: PageMotion, foreground: Boolean, transform: Boolean = true, content: @Composable () -> Unit) {
-    val moving = motion.phase != BackPhase.Idle
+    val moving = motion.moving
     val modifier = if (foreground) Modifier else Modifier.clearAndSetSemantics {}
-    Box(modifier.fillMaxSize().zIndex(if (foreground) 1f else 0f)
-        .graphicsLayer {
-            val pose = if (transform) motion.pose(foreground) else PagePose(0f, 1f, 0f, 0f)
-            translationX = size.width * pose.x
-            scaleX = pose.scale
-            scaleY = pose.scale
-            shape = if (pose.radius == 0f) RectangleShape else RoundedCornerShape(pose.radius.dp)
-            clip = true
-            shadowElevation = (pose.radius / 2).dp.toPx()
-        }
-        .background(palette.background.copy(alpha = 1f))
-        .drawWithContent {
-            drawContent()
-            if (!foreground && transform) drawRect(Color.Black, alpha = motion.pose(false).dim)
-        }) {
+    val layer = if (!transform) Modifier else Modifier.graphicsLayer {
+        val pose = motion.pose(foreground)
+        translationX = size.width * pose.x
+        scaleX = pose.scale
+        scaleY = pose.scale
+        shape = if (pose.radius == 0f) RectangleShape else RoundedCornerShape(pose.radius.dp)
+        clip = true
+        shadowElevation = (pose.radius / 2).dp.toPx()
+    }
+    Box(modifier.fillMaxSize().zIndex(if (foreground) 1f else 0f).then(layer)
+        .background(palette.background.copy(alpha = 1f))) {
         content()
-        if (moving) Box(Modifier.fillMaxSize().zIndex(10f).pointerInput(Unit) {
+        // A changing scrim must not invalidate the page's own draw pass.
+        if (!foreground && transform) Box(
+            Modifier.matchParentSize().zIndex(9f).graphicsLayer {}.drawBehind {
+                val alpha = motion.dim
+                if (alpha > 0f) drawRect(Color.Black, alpha = alpha)
+            }
+        )
+        // The stationary scaffold still owns a live tab bar. Each moving
+        // body consumes its own input, including the body behind a swipe.
+        if (moving && transform) Box(Modifier.fillMaxSize().zIndex(10f).pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) awaitPointerEvent().changes.forEach { it.consume() }
             }

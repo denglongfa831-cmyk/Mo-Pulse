@@ -84,10 +84,12 @@ internal fun ReportMenu(
     expanded: Boolean, setExpanded: (Boolean) -> Unit, itemCount: Int, label: String,
     enabled: Boolean = true, content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (expanded) RequirePageCapture()
     GlasmioMenu(
         expanded = expanded, onExpandedChange = setExpanded, itemCount = itemCount,
         anchor = { open -> ReportIconButton(Glyph.More, label, enabled = enabled, onClick = open) },
     ) { _, _ ->
+        RequirePageCapture() // Keep sampling through the closing morph.
         Column(Modifier.widthIn(min = 218.dp, max = 290.dp).padding(vertical = 4.dp), content = content)
     }
 }
