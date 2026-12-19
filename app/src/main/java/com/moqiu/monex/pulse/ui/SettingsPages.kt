@@ -272,7 +272,10 @@ internal fun BrandMark() {
 // GlasmioBackdropHost 采样彩色预览背景，玻璃胶囊叠在上面；滑杆用官方 GlasmioSlider
 //（连续模式，不带磁吸档位，所以左/中/右都不会卡住）。
 @Composable
-internal fun GlassPage(value: Float, enabled: Boolean, onChange: (Float) -> Unit, onFinished: () -> Unit) {
+internal fun GlassPage(
+    value: Float, enabled: Boolean, onChange: (Float) -> Unit, onFinished: () -> Unit,
+    reduceGlassOnScroll: Boolean, onToggleScroll: () -> Unit,
+) {
     var local by remember { mutableFloatStateOf(value) }
     LaunchedEffect(value) { if (kotlin.math.abs(value - local) > 0.001f) local = value }
     val percent = (local * 100).toInt()
@@ -354,5 +357,10 @@ internal fun GlassPage(value: Float, enabled: Boolean, onChange: (Float) -> Unit
     }
     Action("恢复默认 50%", Modifier.fillMaxWidth()) {
         local = 0.5f; onChange(0.5f); onFinished()
+    }
+    io.github.neoruaa.glasmio.glass.GlassSurface(Modifier.fillMaxWidth(), shape = Pill) {
+        Box(Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
+            DisplayToggleRow("滑动时降级", reduceGlassOnScroll, enabled, onToggleScroll)
+        }
     }
 }

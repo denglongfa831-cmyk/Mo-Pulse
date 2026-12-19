@@ -190,10 +190,11 @@ internal fun ReportDialog(
             drawRect(Color.Black, alpha = motion.pose(false).dim)
         }) {
             PageLayer(motion, foreground = true) {
-                PageBackdrop {
+                val scroll = rememberScrollState()
+                PageBackdrop(reduction = rememberScrollReduction(scroll)) {
                     Box(Modifier.fillMaxSize().imePadding()) {
                         PulsePage(
-                            title = title, bottom = bottom, compact = compact,
+                            title = title, bottom = bottom, compact = compact, scroll = scroll,
                             contentWidth = if (wide) 1080.dp else 680.dp,
                             actions = { ToolbarButton(Glyph.Close, "关闭", requestClose) }, content = content,
                         )

@@ -12,6 +12,7 @@ data class Preferences(
     val mode: WorkMode = WorkMode.Normal,
     val theme: ThemeChoice = ThemeChoice.System,
     val glass: Boolean = true,
+    val reduceGlassOnScroll: Boolean = true,
     val glassDiffusion: Float = 0.5f,
 )
 
@@ -23,6 +24,7 @@ class PulsePreferences(context: Context) {
             mode = WorkMode.entries.find { it.name == storage.getString("mode", "") } ?: WorkMode.Normal,
             theme = ThemeChoice.entries.find { it.name == storage.getString("theme", "") } ?: ThemeChoice.System,
             glass = storage.getBoolean("glass", true),
+            reduceGlassOnScroll = storage.getBoolean("reduce_glass_on_scroll", true),
             glassDiffusion = storage.getFloat("glass_diffusion", 0.5f).coerceIn(0f, 1f),
         )
     )
@@ -42,6 +44,7 @@ class PulsePreferences(context: Context) {
             .putString("mode", value.mode.name)
             .putString("theme", value.theme.name)
             .putBoolean("glass", value.glass)
+            .putBoolean("reduce_glass_on_scroll", value.reduceGlassOnScroll)
             .putFloat("glass_diffusion", value.glassDiffusion.coerceIn(0f, 1f))
             .apply()
         mutable.value = value

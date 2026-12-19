@@ -2,7 +2,6 @@ package com.moqiu.monex.pulse.ui
 
 import android.os.SystemClock
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,37 +33,39 @@ internal fun DisplaySafetyPage(safety: DisplaySafety, retry: () -> Unit) {
 internal fun DisplayConfirmationLayer(safety: DisplaySafety, controls: DisplayController) {
     val confirmation = safety.confirmation
     if (!safety.busy) return
-    io.github.neoruaa.glasmio.ui.GlasmioAlertDialog(
-        title = if (confirmation == null) "显示安全保护" else "保留显示修改？",
-        onDismissRequest = { if (confirmation != null && !safety.decisionWaiting) controls.revert() },
-        properties = androidx.compose.ui.window.DialogProperties(
-            dismissOnClickOutside = false, dismissOnBackPress = true, usePlatformDefaultWidth = false),
-    ) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            if (confirmation == null) {
-                Caption(safety.phase.orEmpty())
-            } else {
-                var remaining by remember(confirmation.deadline) { mutableIntStateOf(secondsLeft(confirmation.deadline)) }
-                LaunchedEffect(confirmation.deadline) {
-                    while (remaining > 0) {
-                        delay(100)
-                        remaining = secondsLeft(confirmation.deadline)
+    ScrollGlassWindow { scroll ->
+        io.github.neoruaa.glasmio.ui.GlasmioAlertDialog(
+            title = if (confirmation == null) "显示安全保护" else "保留显示修改？",
+            onDismissRequest = { if (confirmation != null && !safety.decisionWaiting) controls.revert() },
+            properties = androidx.compose.ui.window.DialogProperties(
+                dismissOnClickOutside = false, dismissOnBackPress = true, usePlatformDefaultWidth = false),
+        ) {
+            Column(Modifier.fillMaxWidth().verticalScroll(scroll),
+                verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                if (confirmation == null) {
+                    Caption(safety.phase.orEmpty())
+                } else {
+                    var remaining by remember(confirmation.deadline) { mutableIntStateOf(secondsLeft(confirmation.deadline)) }
+                    LaunchedEffect(confirmation.deadline) {
+                        while (remaining > 0) {
+                            delay(100)
+                            remaining = secondsLeft(confirmation.deadline)
+                        }
                     }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Txt("剩余时间", Type.Body, Modifier.weight(1f))
-                    Txt("$remaining 秒", Type.Metric, color = if (remaining <= 5) dangerColor() else palette.link)
-                }
-                Meter(remaining / 15f)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Action("立即恢复", Modifier.weight(1f), enabled = !safety.decisionWaiting, onClick = controls::revert)
-                    Action("保留修改", Modifier.weight(1f), prominent = true,
-                        enabled = remaining > 0 && !safety.decisionWaiting, onClick = controls::confirm)
-                }
-                Caption(if (safety.decisionWaiting) "正在核验操作结果" else "超时将恢复本次修改前的参数。")
-                confirmation.before.zip(confirmation.requested).forEach { (old, target) ->
-                    InfoRow(old.first, "${old.second} → ${target.second}")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Txt("剩余时间", Type.Body, Modifier.weight(1f))
+                        Txt("$remaining 秒", Type.Metric, color = if (remaining <= 5) dangerColor() else palette.link)
+                    }
+                    Meter(remaining / 15f)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Action("立即恢复", Modifier.weight(1f), enabled = !safety.decisionWaiting, onClick = controls::revert)
+                        Action("保留修改", Modifier.weight(1f), prominent = true,
+                            enabled = remaining > 0 && !safety.decisionWaiting, onClick = controls::confirm)
+                    }
+                    Caption(if (safety.decisionWaiting) "正在核验操作结果" else "超时将恢复本次修改前的参数。")
+                    confirmation.before.zip(confirmation.requested).forEach { (old, target) ->
+                        InfoRow(old.first, "${old.second} → ${target.second}")
+                    }
                 }
             }
         }

@@ -91,7 +91,7 @@ internal fun <T> motion() = spring<T>(dampingRatio = 0.88f, stiffness = Spring.S
 @Composable
 internal fun PulseTheme(
     dark: Boolean, optical: Boolean = false, pageCapture: LayerBackdrop? = null, windowContent: Boolean = false,
-    glassDiffusion: Float = 0.5f,
+    glassDiffusion: Float = 0.5f, reduceGlassOnScroll: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val colors = if (dark) Dark else Light
@@ -109,7 +109,11 @@ internal fun PulseTheme(
         shapes = shapes,
         appearance = GlassAppearance(liquidGlassEnabled = optical, reduceTransparency = !optical, glassDiffusion = glassDiffusion.coerceIn(0f, 1f)),
     ) {
-        CompositionLocalProvider(LocalPulseColors provides colors) {
+        val appearance = LocalGlassAppearance.current
+        CompositionLocalProvider(
+            LocalPulseColors provides colors,
+            LocalScrollGlassBase provides appearance.takeIf { reduceGlassOnScroll && it.usesRefraction },
+        ) {
             GlasmioIconProvider(resolver = PulseIcons) {
                 if (windowContent) content() else PulseBackdropProvider(pageCapture, content = content)
             }

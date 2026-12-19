@@ -7,7 +7,6 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -44,40 +43,42 @@ internal fun ExportDataDialog(ids: List<String>, close: () -> Unit) {
             }
         } else busy = false
     }
-    io.github.neoruaa.glasmio.ui.GlasmioAlertDialog(
-        title = if (many) "导出性能记录" else "导出原始 CSV", onDismissRequest = close,
-        properties = DialogProperties(dismissOnBackPress = !busy, dismissOnClickOutside = !busy,
-            usePlatformDefaultWidth = false),
-    ) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-            StatusLine(Glyph.Export, if (many) "ZIP · ${ids.size} 条记录" else "CSV · UTF-8",
-                if (many) "每条记录独立保存为 CSV。" else "含原始样本与采样时间。")
-            DisplayDivider(Modifier.padding(horizontal = 13.dp))
-            ReportRowAction("选择文件位置", Glyph.Folder, enabled = !busy) {
-                busy = true
-                try { save.launch("MoPulse-${System.currentTimeMillis()}.$extension") }
-                catch (_: Exception) { busy = false; status = "系统文件选择器不可用" }
-            }
-            DisplayDivider(Modifier.padding(horizontal = 13.dp))
-            ReportRowAction("系统分享", Glyph.Export, enabled = !busy) {
-                busy = true
-                scope.launch {
-                    status = runCatching {
-                        val file = withContext(Dispatchers.IO) {
-                            CaptureExport.shareFile(context, "MoPulse-${System.currentTimeMillis()}.$extension").also {
-                                it.outputStream().use { stream -> CaptureExport.write(context, ids, stream) }
-                            }
-                        }
-                        shareReportFile(context, file, mime)
-                    }.exceptionOrNull()?.let { "无法分享文件" }
-                    busy = false
+    ScrollGlassWindow { scroll ->
+        io.github.neoruaa.glasmio.ui.GlasmioAlertDialog(
+            title = if (many) "导出性能记录" else "导出原始 CSV", onDismissRequest = close,
+            properties = DialogProperties(dismissOnBackPress = !busy, dismissOnClickOutside = !busy,
+                usePlatformDefaultWidth = false),
+        ) {
+            Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
+                StatusLine(Glyph.Export, if (many) "ZIP · ${ids.size} 条记录" else "CSV · UTF-8",
+                    if (many) "每条记录独立保存为 CSV。" else "含原始样本与采样时间。")
+                DisplayDivider(Modifier.padding(horizontal = 13.dp))
+                ReportRowAction("选择文件位置", Glyph.Folder, enabled = !busy) {
+                    busy = true
+                    try { save.launch("MoPulse-${System.currentTimeMillis()}.$extension") }
+                    catch (_: Exception) { busy = false; status = "系统文件选择器不可用" }
                 }
+                DisplayDivider(Modifier.padding(horizontal = 13.dp))
+                ReportRowAction("系统分享", Glyph.Export, enabled = !busy) {
+                    busy = true
+                    scope.launch {
+                        status = runCatching {
+                            val file = withContext(Dispatchers.IO) {
+                                CaptureExport.shareFile(context, "MoPulse-${System.currentTimeMillis()}.$extension").also {
+                                    it.outputStream().use { stream -> CaptureExport.write(context, ids, stream) }
+                                }
+                            }
+                            shareReportFile(context, file, mime)
+                        }.exceptionOrNull()?.let { "无法分享文件" }
+                        busy = false
+                    }
+                }
+                val message = if (busy) "正在处理" else status
+                message?.let { Caption(it, Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)) }
             }
-            val message = if (busy) "正在处理" else status
-            message?.let { Caption(it, Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)) }
         }
-    }
 
+    }
 }
 
 internal fun shareReportFile(context: Context, file: File, type: String) {

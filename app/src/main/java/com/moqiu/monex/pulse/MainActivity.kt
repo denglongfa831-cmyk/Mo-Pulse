@@ -83,7 +83,10 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
             if (prefs.welcomed && (prefs.mode == WorkMode.Root || permission.verified(prefs.mode)) && !required.allows(permission.verified(prefs.mode)) && !safety.busy) {
-                PulseTheme(dark, prefs.glass && com.moqiu.monex.pulse.ui.canUseOptics(androidx.compose.ui.platform.LocalView.current.isHardwareAccelerated)) {
+                PulseTheme(
+                    dark, prefs.glass && com.moqiu.monex.pulse.ui.canUseOptics(androidx.compose.ui.platform.LocalView.current.isHardwareAccelerated),
+                    reduceGlassOnScroll = prefs.reduceGlassOnScroll,
+                ) {
                     ProfessionalSetup(required, permission, prefs.mode, { permissions.authorize(prefs.mode) }, ::refreshAccess,
                         onFinish = {
                             ProfessionalAccess.finishSetup(this, permissions.state.value.verified(prefs.mode))

@@ -6,6 +6,7 @@ import io.github.neoruaa.glasmio.scaffold.*
 import io.github.neoruaa.glasmio.scaffold.navigation.GlasmioNavHeaderMotion
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
@@ -160,7 +161,10 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
     }
     LaunchedEffect(rootKey) { motion.navigate(rootKey) }
 
-    PulseTheme(dark, optical, pageCapture, glassDiffusion = preferences.glassDiffusion) {
+    PulseTheme(
+        dark, optical, pageCapture, glassDiffusion = preferences.glassDiffusion,
+        reduceGlassOnScroll = preferences.reduceGlassOnScroll,
+    ) {
         Box(Modifier.fillMaxSize()) {
             // Only root-level sheets need a capture of the entire stage. Page
             // controls and the bar have closer, independent sources.
@@ -177,7 +181,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                         }
                     }
                 } else {
-                    PulseScenes(motion, roots, tab, scrolls.getValue(tab.name), { tab = it }) { key ->
+                    PulseScenes(motion, roots, tab, scrolls, rootKey, { tab = it }) { key ->
                         val primary = Tab.entries.firstOrNull { it.name == key }
                         val title = when (primary) {
                             Tab.Home -> "MoPulse"
@@ -289,6 +293,8 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                         enabled = preferences.glass && opticsSupported,
                                         onChange = { v -> stored.updateTransient { it.copy(glassDiffusion = v) } },
                                         onFinished = { stored.persist() },
+                                        reduceGlassOnScroll = preferences.reduceGlassOnScroll,
+                                        onToggleScroll = { stored.update { it.copy(reduceGlassOnScroll = !it.reduceGlassOnScroll) } },
                                     )
                                     Route.Safety.name -> DisplaySafetyPage(safety, controls::recover)
                                     Route.Permission.name -> PermissionPage(mode, permissions, {
@@ -309,27 +315,29 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
             }
 
             modal?.let { active ->
-                GlasmioBottomSheet(
-                    title = if (active == Modal.Appearance) "主题与外观" else "恢复默认设置",
-                    onDismissRequest = { modal = null }, fitContent = true,
-                ) {
-                    Column(
-                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Rhythm.page).padding(bottom = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                ScrollGlassWindow { scroll ->
+                    GlasmioBottomSheet(
+                        title = if (active == Modal.Appearance) "主题与外观" else "恢复默认设置",
+                        onDismissRequest = { modal = null }, fitContent = true,
                     ) {
-                        if (active == Modal.Appearance) {
-                            ThemeChoice.entries.forEach { option ->
-                                io.github.neoruaa.glasmio.ui.GlasmioListRow(
-                                    option.label, detail = if (option == preferences.theme) "当前" else null,
-                                    onClick = { stored.update { it.copy(theme = option) } }, showDisclosure = false,
-                                )
-                            }
-                            Action("完成", Modifier.fillMaxWidth(), prominent = true) { modal = null }
-                        } else {
-                            StatusLine(Glyph.Reset, "跟随系统 · 开启玻璃 · 普通模式", "保留历史记录和显示方案。")
-                            Action("确认恢复", Modifier.fillMaxWidth(), prominent = true) {
-                                stored.update { it.copy(theme = ThemeChoice.System, glass = true, mode = WorkMode.Normal) }
-                                modal = null
+                        Column(
+                            Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = Rhythm.page).padding(bottom = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (active == Modal.Appearance) {
+                                ThemeChoice.entries.forEach { option ->
+                                    io.github.neoruaa.glasmio.ui.GlasmioListRow(
+                                        option.label, detail = if (option == preferences.theme) "当前" else null,
+                                        onClick = { stored.update { it.copy(theme = option) } }, showDisclosure = false,
+                                    )
+                                }
+                                Action("完成", Modifier.fillMaxWidth(), prominent = true) { modal = null }
+                            } else {
+                                StatusLine(Glyph.Reset, "跟随系统 · 开启玻璃 · 普通模式", "保留历史记录和显示方案。")
+                                Action("确认恢复", Modifier.fillMaxWidth(), prominent = true) {
+                                    stored.update { it.copy(theme = ThemeChoice.System, glass = true, mode = WorkMode.Normal) }
+                                    modal = null
+                                }
                             }
                         }
                     }
@@ -344,12 +352,15 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
 // A tab-to-tab transition moves the two bodies inside the same scaffold.
 @Composable
 private fun PulseScenes(
-    motion: PageMotion, roots: Set<String>, tab: Tab, scroll: androidx.compose.foundation.ScrollState,
+    motion: PageMotion, roots: Set<String>, tab: Tab, scrolls: Map<String, ScrollState>,
+    activePage: String,
     select: (Tab) -> Unit, content: @Composable (String) -> Unit,
 ) {
+    val reduction = rememberScrollReduction(scrolls.getValue(activePage))
+    fun reductionFor(page: String) = if (page == activePage) reduction else null
     val pages = listOfNotNull(motion.behind, motion.front)
     val tabs = pages.filter { it in roots }
-    val navigation = rememberGlasmioNavigationScrollState(scroll)
+    val navigation = rememberGlasmioNavigationScrollState(scrolls.getValue(tab.name))
     if (tabs.isNotEmpty()) {
         val switching = tabs.size == 2
         PageLayer(motion, motion.front in roots, transform = !switching) {
@@ -359,17 +370,19 @@ private fun PulseScenes(
                 GlasmioNavigationScaffold(
                     motion = header, header = { GlasmioHeaderSpec(title = "") },
                     bottomBar = {
-                        CompositionLocalProvider(LocalGlassColors provides colors) {
-                            val entries = remember { Tab.entries.map { GlasmioTabItem(it, it.label, it.icon) } }
-                            GlasmioNavigationBar(
-                                items = entries, selectedKey = tab, onSelected = { if (motion.phase == BackPhase.Idle) select(it) }, onExpand = navigation::expand,
-                                compactProgress = navigation.compactProgress, compactSize = 44.dp,
-                                modifier = Modifier.align(Alignment.BottomCenter)
-                                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                                    .windowInsetsPadding(WindowInsets.systemGestures.only(WindowInsetsSides.Horizontal))
-                                    .imePadding().padding(horizontal = Rhythm.page, vertical = 8.dp)
-                                    .widthIn(max = 420.dp).fillMaxWidth(),
-                            )
+                        ScrollGlass(if (activePage in roots) reduction else null) {
+                            CompositionLocalProvider(LocalGlassColors provides colors) {
+                                val entries = remember { Tab.entries.map { GlasmioTabItem(it, it.label, it.icon) } }
+                                GlasmioNavigationBar(
+                                    items = entries, selectedKey = tab, onSelected = { if (motion.phase == BackPhase.Idle) select(it) }, onExpand = navigation::expand,
+                                    compactProgress = navigation.compactProgress, compactSize = 44.dp,
+                                    modifier = Modifier.align(Alignment.BottomCenter)
+                                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                                        .windowInsetsPadding(WindowInsets.systemGestures.only(WindowInsetsSides.Horizontal))
+                                        .imePadding().padding(horizontal = Rhythm.page, vertical = 8.dp)
+                                        .widthIn(max = 420.dp).fillMaxWidth(),
+                                )
+                            }
                         }
                     },
                 ) {
@@ -378,7 +391,7 @@ private fun PulseScenes(
                             tabs.forEach { page ->
                                 key(page) {
                                     PageLayer(motion, !switching || page == motion.front, transform = switching) {
-                                        PageBackdrop(page, active = page == motion.front) { content(page) }
+                                        PageBackdrop(page, active = page == motion.front, reduction = reductionFor(page)) { content(page) }
                                     }
                                 }
                             }
@@ -391,7 +404,7 @@ private fun PulseScenes(
     pages.filterNot { it in roots }.forEach { page ->
         key(page) {
             PageLayer(motion, page == motion.front) {
-                PageBackdrop(page, active = page == motion.front) { content(page) }
+                PageBackdrop(page, active = page == motion.front, reduction = reductionFor(page)) { content(page) }
             }
         }
     }
@@ -400,7 +413,10 @@ private fun PulseScenes(
 internal val LocalPageActive = compositionLocalOf { true }
 
 @Composable
-internal fun PageBackdrop(page: String? = null, active: Boolean = true, content: @Composable () -> Unit) {
+internal fun PageBackdrop(
+    page: String? = null, active: Boolean = true, reduction: State<Boolean>? = null,
+    content: @Composable () -> Unit,
+) {
     // These routes have no page-local menu, sheet or alert. The toolbar,
     // navigation and control lenses still use their independent sources.
     val needsOverlay = when (page) {
@@ -413,7 +429,7 @@ internal fun PageBackdrop(page: String? = null, active: Boolean = true, content:
         val source = if (capture == null) Modifier else Modifier
             .layerBackdrop(capture, reuseContent = true).trackBackdropPosition(capture)
         Box(Modifier.fillMaxSize().then(source)) {
-            CompositionLocalProvider(LocalPageActive provides active, content = content)
+            CompositionLocalProvider(LocalPageActive provides active) { ScrollGlass(reduction, content) }
         }
     }
 }
@@ -421,7 +437,7 @@ internal fun PageBackdrop(page: String? = null, active: Boolean = true, content:
 @Composable
 internal fun PulsePage(
     title: String, bottom: androidx.compose.ui.unit.Dp, brand: Boolean = false,
-    scroll: androidx.compose.foundation.ScrollState = rememberScrollState(),
+    scroll: ScrollState,
     compact: Boolean = false, contentWidth: androidx.compose.ui.unit.Dp = 680.dp,
     onBack: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
@@ -474,9 +490,9 @@ internal fun ToolbarButton(glyph: Glyph, label: String, onClick: () -> Unit) {
 @Composable
 private fun Welcome(optical: Boolean, onStart: (WorkMode) -> Unit) {
     var selectedMode by rememberSaveable { mutableStateOf(WorkMode.Normal) }
-    Box(Modifier.fillMaxSize()) {
+    ScrollGlassWindow { scroll ->
         Box(
-            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()),
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(scroll),
             contentAlignment = Alignment.TopCenter,
         ) {
             Column(

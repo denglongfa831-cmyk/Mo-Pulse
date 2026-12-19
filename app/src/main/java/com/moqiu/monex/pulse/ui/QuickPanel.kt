@@ -76,7 +76,7 @@ internal fun QuickPanel(
             limit = capture.limitSeconds
         }
     }
-    PulseTheme(dark, optical, windowContent = true) {
+    PulseTheme(dark, optical, windowContent = true, reduceGlassOnScroll = prefs.reduceGlassOnScroll) {
         val source = rememberLayerBackdrop()
         // Size the sampled scene from the controls. A fillMaxSize host here would intercept the game.
         Box(Modifier.widthIn(max = 360.dp).fillMaxWidth(.92f).graphicsLayer {
@@ -89,34 +89,36 @@ internal fun QuickPanel(
                     capture.active, showing, editing, limit)
             }
             CompositionLocalProvider(LocalGlassBackdrop provides source, LocalBlurBackdrop provides source) {
-                GlassSurface(Modifier.fillMaxWidth(), shape = LargeShape, sampleBackdrop = optical) {
-                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Icon(Glyph.Pulse, Modifier.size(23.dp), palette.accent)
-                            Txt(if (editing) "自定义时长" else "MoPulse", Type.Section, Modifier.weight(1f))
-                            if (!allowed && visible) Caption(if (root.checking) "验证中" else "请验证 Root 或 ADB")
-                            GlassSurface(Modifier.size(34.dp).semantics { contentDescription = "关闭" },
-                                shape = Pill, onClick = dismiss) { Icon(Glyph.Close, Modifier.size(17.dp)) }
-                        }
-                        if (editing) {
-                            DurationEditor(limit, { editing = false }) { limit = it; editing = false }
-                        } else {
-                            RateChoices(session, allowed)
+                ScrollGlassWindow { scroll ->
+                    GlassSurface(Modifier.fillMaxWidth(), shape = LargeShape, sampleBackdrop = optical) {
+                        Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                Icon(Glyph.Record, Modifier.size(19.dp), palette.accent)
-                                Txt("性能记录", Type.Label, Modifier.weight(1f))
-                                if (capture.active) RecordClock(capture.limitSeconds)
-                                QuickKey(if (capture.active) "停止" else "开始", active = !capture.active,
-                                    enabled = allowed || capture.active) { record(limit, capture.session) }
+                                Icon(Glyph.Pulse, Modifier.size(23.dp), palette.accent)
+                                Txt(if (editing) "自定义时长" else "MoPulse", Type.Section, Modifier.weight(1f))
+                                if (!allowed && visible) Caption(if (root.checking) "验证中" else "请验证 Root 或 ADB")
+                                GlassSurface(Modifier.size(34.dp).semantics { contentDescription = "关闭" },
+                                    shape = Pill, onClick = dismiss) { Icon(Glyph.Close, Modifier.size(17.dp)) }
                             }
-                            if (!capture.active) {
-                                DurationChoices(limit, { limit = it }, { editing = true })
-                                capture.message?.let { Caption(it) }
+                            if (editing) {
+                                DurationEditor(limit, { editing = false }) { limit = it; editing = false }
+                            } else {
+                                RateChoices(session, allowed)
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    Icon(Glyph.Record, Modifier.size(19.dp), palette.accent)
+                                    Txt("性能记录", Type.Label, Modifier.weight(1f))
+                                    if (capture.active) RecordClock(capture.limitSeconds)
+                                    QuickKey(if (capture.active) "停止" else "开始", active = !capture.active,
+                                        enabled = allowed || capture.active) { record(limit, capture.session) }
+                                }
+                                if (!capture.active) {
+                                    DurationChoices(limit, { limit = it }, { editing = true })
+                                    capture.message?.let { Caption(it) }
+                                }
+                                MonitorToggle(showing, allowed)
                             }
-                            MonitorToggle(showing, allowed)
                         }
                     }
                 }

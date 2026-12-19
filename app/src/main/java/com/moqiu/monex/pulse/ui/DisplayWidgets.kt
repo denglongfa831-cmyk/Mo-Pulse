@@ -180,17 +180,21 @@ internal fun DisplayModal(
     content: @Composable ColumnScope.(close: () -> Unit) -> Unit,
 ) {
     if (sheet) {
-        GlasmioBottomSheet(title = title, onDismissRequest = onDismiss, fitContent = true) {
-            Column(
-                Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
-                    .padding(horizontal = 19.dp).padding(bottom = 19.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) { content(onDismiss) }
+        ScrollGlassWindow { scroll ->
+            GlasmioBottomSheet(title = title, onDismissRequest = onDismiss, fitContent = true) {
+                Column(
+                    Modifier.fillMaxWidth().imePadding().verticalScroll(scroll)
+                        .padding(horizontal = 19.dp).padding(bottom = 19.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) { content(onDismiss) }
+            }
         }
         return
     }
-    io.github.neoruaa.glasmio.ui.GlasmioAlertDialog(onDismissRequest = onDismiss, title = title) {
-        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) { content(onDismiss) }
+    ScrollGlassWindow { scroll ->
+        io.github.neoruaa.glasmio.ui.GlasmioAlertDialog(onDismissRequest = onDismiss, title = title) {
+            Column(Modifier.fillMaxWidth().imePadding().verticalScroll(scroll),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) { content(onDismiss) }
+        }
     }
 }
