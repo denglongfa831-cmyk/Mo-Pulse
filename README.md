@@ -2,13 +2,13 @@
 
 ## ⬇️ 下载 APK
 
-**[点击下载 MoPulse 2.1.6（ARM64，约 9 MB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.1.6.apk)**
+**[点击下载 MoPulse 2.1.7（ARM64，约 9 MB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.1.7.apk)**
 
-
+> **升级提示**：2.1.7 启用了新的应用签名。已安装旧版的用户请先导出需要保留的记录，再卸载旧版并安装新版。卸载会删除本地记录和设置，导出的文件仅供留存。
 
 ## 简介
 
-MoQiu 开发的 Android 显示管理与专业性能监测工具，原名 MONEX Pulse。正式版本号为 2.1.6，应用包名为 `com.moqiu.monex.pulse`，支持 Android 13/API 33 及以上，安装包为 ARM64。
+MoQiu 开发的 Android 显示管理与专业性能监测工具，原名 MONEX Pulse。正式版本号为 2.1.7，应用包名为 `com.moqiu.monex.pulse`，支持 Android 13/API 33 及以上，安装包为 ARM64。
 
 支持 Root、ADB 免 Root（本机无线调试配对）和普通只读三种模式，并可通过 Shizuku 授权使用 ADB 命令通道。界面采用 Glasmio 真实液态玻璃（动态背景采样与实时折射），可在设置中调节玻璃透明度，并开启「动态降级」：滚动和切页时临时降为模糊、静止后恢复完整折射，兼顾流畅与质感。
 
