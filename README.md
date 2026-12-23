@@ -1,6 +1,8 @@
 # MoPulse
 
-## ⬇️ 下载 APK
+## MoPulse 2.1.7 更新公告
+
+修复了启动时 Shizuku 重连冲突的问题，改进了 Root 与 Shell 权限识别，并完善了显示设置恢复记录。
 
 **[点击下载 MoPulse 2.1.7（ARM64，约 9 MB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.1.7.apk)**
 
