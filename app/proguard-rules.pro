@@ -9,3 +9,8 @@
 # Conscrypt platform adapters reference classes absent on Android; harmless.
 -dontwarn com.android.org.conscrypt.SSLParametersImpl
 -dontwarn org.apache.harmony.xnet.provider.jsse.SSLParametersImpl
+
+# AdbCommands invokes the private Shizuku 13 process bridge by reflection.
+-keepclassmembers class rikka.shizuku.Shizuku {
+    private static *** newProcess(java.lang.String[], java.lang.String[], java.lang.String);
+}

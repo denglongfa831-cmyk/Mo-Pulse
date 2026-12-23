@@ -169,7 +169,7 @@ internal class DisplayController(
             if (status.before.size < 4) return false
             for (i in 0..1) {
                 val target = journal.targets[i]
-                if (target == "-") continue
+                if (target == "-" || target == status.before[i + 2]) continue
                 val record = DisplayReceipt.confirmed(confirmed(journal.owner, i),
                     status.before[i], status.before[i + 2], target)
                 edit.putString("confirmed.${journal.owner}.$i", record?.encode()).putBoolean("history", true)

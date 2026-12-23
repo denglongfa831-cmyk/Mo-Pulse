@@ -117,8 +117,9 @@ internal class RatePolicy(private val context: Context, private val owner: Execu
         if (!stillAuthorized()) return "授权身份已改变"
         val previousTarget = target
         val wasSaved = receipt
-        if (hz != null && !save(RateReceipt(prior.original, current, desired), previousTarget))
-            return "策略备份失败"
+        // Retire external edits before restoring, even if the process dies mid-command.
+        val journal = if (hz == null) prior.remaining(current) else RateReceipt(prior.original, current, desired)
+        if (!save(journal, previousTarget)) return "策略备份失败"
         if (!stillAuthorized()) return "授权身份已改变，已保留恢复凭据"
         val op = if (!owner.root) "write" else if (hz == null) "restore" else "apply"
         val result = run(listOf(op) + current + desired)
@@ -128,7 +129,7 @@ internal class RatePolicy(private val context: Context, private val owner: Execu
             if (result.exitCode in 2..8 && stillAuthorized()) {
                 val actual = read().fields
                 if (hz == null) {
-                    save(prior.remaining(actual), previousTarget)
+                    save(journal.remaining(actual), previousTarget)
                 } else if (actual == current || result.exitCode <= 5) {
                     save(prior.takeIf { wasSaved }, previousTarget)
                 }
@@ -142,8 +143,10 @@ internal class RatePolicy(private val context: Context, private val owner: Execu
         }
         delay(600)
         val verified = read().fields
-        if (desired.indices.any { (hz != null || current[it] != desired[it]) && verified[it] != desired[it] })
+        if (desired.indices.any { (hz != null || current[it] != desired[it]) && verified[it] != desired[it] }) {
+            if (hz == null) save(journal.remaining(verified), previousTarget)
             return "策略回读不一致，已保留恢复凭据"
+        }
         if (!save(hz?.let { RateReceipt(prior.original, desired) }, hz)) return "保存策略凭据失败"
         if (!adb && hz != null && readDefaultPanel(context).hz?.let { samePanelRate(it, hz) } != true)
             return "未确认 ${formatHz(hz)} Hz，请检查系统策略"

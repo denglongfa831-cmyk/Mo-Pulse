@@ -42,16 +42,19 @@ internal object AdbSession {
                         val port = withTimeoutOrNull(6000) {
                             LocalDiscovery.ports.first { it.connectionPort() != null }.connectionPort()
                         } ?: return@repeat
-                        if (AdbCommands.link.value.let { it.verified || it.probing }) return@withTimeoutOrNull
-                        AdbCommands.link.value = Link(busy = true, text = "连接中")
-                        if (AdbCommands.attempt(port)) return@withTimeoutOrNull
+                        val current = AdbCommands.link.value
+                        if (current.verified || current.probing ||
+                            !AdbCommands.link.compareAndSet(current, Link(busy = true, text = "连接中"))
+                        ) return@withTimeoutOrNull
+                        if (AdbCommands.attempt(port, silent = true)) return@withTimeoutOrNull
                         delay(2500)
                     }
                 }
             } finally {
                 if (service == null && currentCoroutineContext().isActive) {
                     LocalDiscovery.stop(app)
-                    if (AdbCommands.link.value.busy) AdbCommands.link.value = previous
+                    val current = AdbCommands.link.value
+                    if (current.busy) AdbCommands.link.compareAndSet(current, previous)
                 }
             }
         }

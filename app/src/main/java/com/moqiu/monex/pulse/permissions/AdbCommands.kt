@@ -80,6 +80,7 @@ internal object AdbCommands : Backend {
         if (client != null || !watching) return
         probe?.cancel()
         if (!link.value.busy) link.value = Link(text = reason)
+        refreshShizuku()
     }
 
     // Permission and binder presence alone never establish an execution identity.
@@ -91,24 +92,28 @@ internal object AdbCommands : Backend {
             link.value = Link(text = "正在核对 Shizuku 身份", probing = true)
         probe = scope.launch {
             do {
+                val binder = Shizuku.getBinder()
                 val result = probeLock.withLock {
                     ensureActive()
-                    if (!shizukuReady()) null else runCatching {
+                    if (binder == null || !shizukuReady()) null else runCatching {
                         bounded(6) { shizukuRun(ReadCommand.Identity.arguments.toList(), 80) }
                     }.getOrElse { CommandResult.failure("Shizuku 身份验证超时") }
                 }
                 val identity = result?.let { ExecutionIdentity.verify(Transport.Shizuku, it) }
+                    ?.takeIf { it.uid == runCatching { Shizuku.getUid() }.getOrNull() && shizukuReady() }
                 synchronized(this@AdbCommands) {
                     if (!isActive || ticket != generation || client != null) return@launch
                     when {
+                        binder !== Shizuku.getBinder() -> return@launch refreshShizuku()
                         identity != null -> link.value = Link(identity)
-                        link.value.busy -> return@launch
+                        link.value.busy -> Unit
                         result == null || result.error == "Shizuku 未授权" ->
                             link.value = Link(text = if (Shizuku.pingBinder()) "Shizuku 未授权" else "未连接")
                         else -> link.value = Link(text = result.error ?: "Shizuku 身份待复核", probing = true)
                     }
                 }
-                if (!watching || result == null) return@launch
+                // A provider can arrive before the service finishes attaching our permission.
+                if (!watching) return@launch
                 delay(if (identity == null) 3000 else 15000)
             } while (isActive)
         }
@@ -143,11 +148,12 @@ internal object AdbCommands : Backend {
     }
 
     // Pairing and connecting are separate operations. Only a verified connection is published.
-    suspend fun attempt(port: Int, code: String? = null): Boolean {
+    suspend fun attempt(port: Int, code: String? = null, silent: Boolean = false): Boolean {
         require(port in 1024..65535 && (code == null || validPairCode(code)))
         val ticket = synchronized(this) {
             if (link.value.identity?.transport == Transport.Shizuku) return false
-            ++generation
+            // Silent wireless discovery must not cancel an in-flight Shizuku probe.
+            if (silent) generation else ++generation
         }
         var next: Client? = null
         try {
@@ -165,7 +171,11 @@ internal object AdbCommands : Backend {
                 c
             }
             synchronized(this) {
-                if (ticket != generation) return false
+                if (ticket != generation || link.value.identity?.transport == Transport.Shizuku) return false
+                if (silent && shizukuReady()) {
+                    refreshShizuku()
+                    return false
+                }
                 if (code == null) {
                     val previous = client
                     client = candidate
@@ -241,7 +251,9 @@ internal object AdbCommands : Backend {
             val owner = link.value.identity
             if (owner?.transport != Transport.Shizuku) return CommandResult.failure("Shizuku 身份待复核")
             val result = shizukuRun(args, limit)
-            if (result.exitCode == -1 || result.exitCode == 42) refreshShizuku()
+            if (result.exitCode == 42 || result.error == "Shizuku 未授权")
+                invalidateShizuku("Shizuku 身份待复核")
+            else if (result.exitCode == -1) refreshShizuku()
             return if (owner == link.value.identity) result else CommandResult.failure("Shizuku 会话已变更")
         }
         if (c !== client) return CommandResult.failure("ADB 未连接")
