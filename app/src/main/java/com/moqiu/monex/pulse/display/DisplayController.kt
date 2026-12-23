@@ -5,7 +5,9 @@ import android.os.Process
 import android.os.SystemClock
 import com.moqiu.monex.pulse.device.DisplaySnapshot
 import com.moqiu.monex.pulse.domain.DisplayControl
+import com.moqiu.monex.pulse.domain.PixelSize
 import com.moqiu.monex.pulse.permissions.CommandResult
+import com.moqiu.monex.pulse.permissions.ExecutionIdentity
 import com.moqiu.monex.pulse.permissions.GuardCommand
 import com.moqiu.monex.pulse.permissions.GuardOperation
 import com.moqiu.monex.pulse.permissions.PermissionManager
@@ -44,7 +46,7 @@ internal data class DisplaySafety(
     val busy get() = phase != null
 }
 
-private data class Journal(val token: String, val mode: WorkMode, val targets: List<String>)
+private data class Journal(val token: String, val mode: WorkMode, val targets: List<String>, val owner: String?)
 private data class WorkerStatus(
     val phase: String, val deadline: Long, val live: Boolean, val message: String?, val before: List<String>,
 ) {
@@ -84,11 +86,11 @@ internal class DisplayController(
         val token = storage.getString("token", null) ?: return null
         val mode = WorkMode.entries.firstOrNull { it != WorkMode.Normal && it.name == storage.getString("mode", null) } ?: return null
         val targets = storage.getString("targets", null)?.split('|') ?: return null
-        return Journal(token, mode, targets)
+        return Journal(token, mode, targets, storage.getString("owner", null))
     }
 
     private fun save(journal: Journal) = storage.edit()
-        .putString("token", journal.token).putString("mode", journal.mode.name)
+        .putString("owner", journal.owner).putString("token", journal.token).putString("mode", journal.mode.name)
         .putString("targets", journal.targets.joinToString("|")).commit()
 
     // The quick overlay does not need to probe DPI or resolution capabilities on each open.
@@ -96,10 +98,19 @@ internal class DisplayController(
         journal()?.mode?.let { if (active?.isActive != true) refresh(it, permissions.state.value.verified(it), 0) }
     }
 
+    private var inspectedOwner: ExecutionIdentity? = null
+
+    fun identityChanged(identity: ExecutionIdentity?) {
+        if (inspectedMode == WorkMode.Adb && inspectedOwner != identity)
+            refresh(inspectedMode, identity != null, currentId)
+    }
+
     fun refresh(mode: WorkMode, verified: Boolean, displayId: Int?) {
+        val owner = permissions.identity(mode)
+        inspectedOwner = owner
         inspectedMode = mode
         currentId = displayId
-        eligible = verified && mode != WorkMode.Normal && displayId == 0 && Process.myUid() / 100000 == 0
+        eligible = owner != null && verified && mode != WorkMode.Normal && displayId == 0 && Process.myUid() / 100000 == 0
         inspection?.cancel()
         if (active?.isActive == true) return
         if (journal() != null) {
@@ -118,11 +129,53 @@ internal class DisplayController(
         }
         mutable.update { it.copy(capability = DisplayCapability()) }
         inspection = scope.launch {
-            val answer = call(mode, GuardCommand(GuardOperation.Inspect))
+            val answer = call(mode, GuardCommand(GuardOperation.Inspect, owner = owner))
             val ready = answer.success && answer.output == "ready"
             val reason = answer.error ?: if (ready) "已验证参数回读与看门狗所需工具" else "看门狗未报告就绪"
             mutable.update { it.copy(capability = DisplayCapability(canChangeSize = ready, reason = reason)) }
         }
+    }
+
+    private fun confirmed(owner: String, index: Int) =
+        DisplayReceipt.parse(storage.getString("confirmed.$owner.$index", null))
+            ?.takeIf { ('x' in it.base) == (index == 0) }
+
+    // The preview and the actual transaction use the same saved override.
+    fun restoreTargets(change: DisplayChange): DisplayChange {
+        val owner = inspectedOwner?.name ?: return change
+        if (change.size != Change.Reset && change.dpi != Change.Reset) return change
+        val size = confirmed(owner, 0)?.original
+        val dpi = confirmed(owner, 1)?.original
+        // Preserve the explicit system reset for installations without a history.
+        if (!storage.contains("history")) return change
+        return DisplayChange(
+            if (change.size != Change.Reset) change.size else when (size) {
+                null -> Change.Unchanged
+                "reset" -> Change.Reset
+                else -> Change.Set(PixelSize(size.substringBefore('x').toInt(), size.substringAfter('x').toInt()))
+            },
+            if (change.dpi != Change.Reset) change.dpi else when (dpi) {
+                null -> Change.Unchanged
+                "reset" -> Change.Reset
+                else -> Change.Set(dpi.toInt())
+            },
+        )
+    }
+
+    private fun saveTerminal(journal: Journal, status: WorkerStatus): Boolean {
+        if (storage.getBoolean("terminal", false)) return true
+        val edit = storage.edit().putBoolean("terminal", true)
+        if (status.phase == "committed" && journal.owner != null) {
+            if (status.before.size < 4) return false
+            for (i in 0..1) {
+                val target = journal.targets[i]
+                if (target == "-") continue
+                val record = DisplayReceipt.confirmed(confirmed(journal.owner, i),
+                    status.before[i], status.before[i + 2], target)
+                edit.putString("confirmed.${journal.owner}.$i", record?.encode()).putBoolean("history", true)
+            }
+        }
+        return edit.commit()
     }
 
     override fun apply(change: DisplayChange, display: DisplaySnapshot) {
@@ -134,7 +187,13 @@ internal class DisplayController(
         }
         if (current.busy || active?.isActive == true || current.recoveryRequired || journal() != null) return
         if (!eligible || display.displayId != currentId || change.isEmpty || !current.capability.canChangeSize) return
-        val journal = Journal(UUID.randomUUID().toString().replace("-", ""), mode, change.arguments())
+        val owner = inspectedOwner?.takeIf { it == permissions.identity(mode) } ?: return
+        val targets = restoreTargets(change)
+        if (targets.isEmpty) {
+            mutable.update { it.copy(notice = "当前授权身份没有对应的恢复记录") }
+            return
+        }
+        val journal = Journal(UUID.randomUUID().toString().replace("-", ""), mode, targets.arguments(), owner.name)
         if (!save(journal)) {
             mutable.update { it.copy(notice = "无法保存安全事务记录，系统参数未修改") }
             return
@@ -177,8 +236,9 @@ internal class DisplayController(
     override fun recover() {
         val journal = journal() ?: return
         if (active?.isActive == true) return
-        if (!permissions.state.value.verified(journal.mode)) {
-            mutable.update { it.copy(recoveryRequired = true, notice = "请切换到${journal.mode.label}并重新授权以检查回退") }
+        val owner = permissions.identity(journal.mode)
+        if (owner == null || (journal.owner != null && journal.owner != owner.name)) {
+            mutable.update { it.copy(recoveryRequired = true, notice = "请恢复原授权身份 ${journal.owner ?: journal.mode.label} 以检查回退") }
             return
         }
         mutable.update { it.copy(phase = "正在检查上一次安全事务", recoveryRequired = false, notice = null) }
@@ -191,6 +251,7 @@ internal class DisplayController(
     private suspend fun monitor(journal: Journal, allowApply: Boolean, recovering: Boolean) {
         var applySent = false
         var recoverySent = false
+        var conflict: String? = null
         var errors = 0
         val started = SystemClock.elapsedRealtime()
         while (scope.isActive) {
@@ -207,12 +268,18 @@ internal class DisplayController(
             errors = 0
             when (status.phase) {
                 "missing" -> {
-                    finish(if (recovering) "未发现待恢复的事务" else "看门狗未启动，系统参数未修改")
+                    if (storage.getBoolean("terminal", false) || journal.owner != null && !storage.contains("before"))
+                        finish("显示事务已结束")
+                    else requireRecovery("原事务目录不可用，请核对原授权身份后重试")
                     return
                 }
                 "restored", "committed", "aborted" -> {
+                    if (!saveTerminal(journal, status)) {
+                        requireRecovery("无法保存已验证的事务状态")
+                        return
+                    }
                     val cleared = call(journal, GuardOperation.Clear)
-                    if (cleared.success) finish(status.message ?: "显示事务已结束")
+                    if (cleared.success) finish(conflict ?: status.message ?: "显示事务已结束")
                     else requireRecovery("显示事务已结束，等待清理安全记录")
                     return
                 }
@@ -223,6 +290,24 @@ internal class DisplayController(
                     }
                 }
                 "ready" -> if (allowApply && status.live && !applySent) {
+                    val stale = (0..1).any { i ->
+                        val record = journal.owner?.let { confirmed(it, i) }
+                        record != null && journal.targets[i] == record.original &&
+                            (status.before.size < 4 || !record.matches(status.before[i], status.before[i + 2]))
+                    }
+                    if (stale) {
+                        call(journal, GuardOperation.Revert)
+                        applySent = true
+                        conflict = "显示参数已由外部更改，已停止恢复"
+                        continue
+                    }
+                    if (status.before.size < 6 ||
+                        !storage.edit().putString("before", status.before.take(6).joinToString("|")).commit()
+                    ) {
+                        call(journal, GuardOperation.Revert)
+                        requireRecovery("无法保存显示原值，已阻止写入")
+                        return
+                    }
                     val result = call(journal, GuardOperation.Apply)
                     if (result.success) applySent = true
                     else {
@@ -256,7 +341,8 @@ internal class DisplayController(
     }
 
     private fun finish(message: String) {
-        val cleared = storage.edit().clear().commit()
+        val cleared = storage.edit().remove("token").remove("owner").remove("mode")
+            .remove("targets").remove("before").remove("terminal").commit()
         mutable.update { it.copy(phase = null, confirmation = null, decisionWaiting = false,
             recoveryRequired = !cleared, notice = message) }
         onChanged()
@@ -280,8 +366,12 @@ internal class DisplayController(
         onChanged()
     }
 
-    private suspend fun call(journal: Journal, op: GuardOperation, args: List<String> = emptyList()) =
-        call(journal.mode, GuardCommand(op, journal.token, args))
+    private suspend fun call(journal: Journal, op: GuardOperation, args: List<String> = emptyList()): CommandResult {
+        val owner = permissions.identity(journal.mode)
+        if (owner == null || journal.owner != null && owner.name != journal.owner)
+            return CommandResult.failure("请恢复原显示事务的授权身份")
+        return call(journal.mode, GuardCommand(op, journal.token, args, owner))
+    }
 
     private suspend fun call(mode: WorkMode, command: GuardCommand) =
         transport.withLock { permissions.display(mode, command) }

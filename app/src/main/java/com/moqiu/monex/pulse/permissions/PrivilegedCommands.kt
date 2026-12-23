@@ -90,11 +90,9 @@ internal object RootCommands : Backend {
     override suspend fun collapseShade() =
         run(listOf("/system/bin/timeout", "2", "/system/bin/cmd", "statusbar", "collapse"))
 
-    internal suspend fun refreshRatePolicy(arguments: List<String>): CommandResult {
-        val body = RootCommands::class.java.getResourceAsStream("/refresh-rate-policy.sh")
-            ?.bufferedReader()?.use { it.readText() } ?: return CommandResult.failure("刷新率策略资源不可用")
-        return run(listOf("/system/bin/timeout", "-k", "1", "25", "/system/bin/sh", "-c", body, "mopulse-rate", (android.os.Process.myUid() / 100000).toString()) + arguments)
-    }
+    internal suspend fun refreshRatePolicy(arguments: List<String>): CommandResult =
+        rateArguments(ExecutionIdentity.Su, arguments)?.let { run(it) }
+            ?: CommandResult.failure("无效刷新率请求")
 
     private suspend fun run(arguments: List<String>) = withContext(Dispatchers.IO) {
         var process: Process? = null
@@ -141,3 +139,24 @@ private fun runCommandProcess(arguments: List<String>, timeoutSeconds: Long): Co
         process?.destroyForcibly()
     }
 }
+
+// Only the command body is shared. Shizuku never enters RootCommands.run or invokes su.
+internal fun rateArguments(owner: ExecutionIdentity, args: List<String>): List<String>? {
+    val root = owner.root
+    if (args != listOf("read")) {
+        val count = if (root) 6 else 2
+        if (args.size != 1 + 2 * count) return null
+        if (root && args.first() !in listOf("apply", "restore") || !root && args.first() != "write") return null
+        if (!args.drop(1).withIndex().all { (i, value) ->
+                if (root && i % count == 5) value.matches(PHYSICAL_MODE) else value.matches(RATE_SETTING)
+            }) return null
+    }
+    val path = if (root) "/refresh-rate-policy.sh" else "/adb-rate.sh"
+    val body = Backend::class.java.getResourceAsStream(path)?.bufferedReader()?.use { it.readText() } ?: return null
+    val user = if (root) listOf((android.os.Process.myUid() / 100000).toString()) else emptyList()
+    return listOf("/system/bin/timeout", "-k", "1", if (root) "25" else "11",
+        "/system/bin/sh", "-c", body, "mopulse-rate") + user + args
+}
+
+internal val RATE_SETTING = Regex("null|default|-?[0-9]{1,5}([.][0-9]{1,8})?")
+internal val PHYSICAL_MODE = Regex("[0-9]{1,10}@[0-9]{1,5}x[0-9]{1,5}@[0-9]{1,4}([.][0-9]{1,8})?")

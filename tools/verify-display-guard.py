@@ -11,15 +11,17 @@ import time
 import uuid
 import zipfile
 
+shizuku = "--shizuku" in sys.argv
 adb = "--adb" in sys.argv
-if len(sys.argv) > 1 and not adb:
+if len(sys.argv) > 1 and not adb and not shizuku:
     with zipfile.ZipFile(sys.argv[1]) as bundle:
         original = bundle.read('display-guard.sh').decode('utf-8')
 else:
     original = (Path(__file__).resolve().parents[1] / "app/src/main/resources/display-guard.sh").read_text()
 uid = "2000" if adb else "0"
-if adb:
-    original = "MP_ADB=1; export MP_ADB\n" + original
+if adb or shizuku:
+    owner = ("ShizukuShell" if adb else "ShizukuRoot") if shizuku else "Wireless"
+    original = f"MP_ADB=1; export MP_ADB\nMP_OWNER={owner}; MP_UID={uid}\n" + original
 
 with tempfile.TemporaryDirectory(prefix='mopulse-display-') as sandbox:
     root = Path(sandbox)
@@ -115,7 +117,7 @@ elif name == 'settings':
     exec_guard('prepare', uuid.uuid4().hex, '720x1280', '-', '120', '120', patched, error=True)
     original_values = panel_values()
 
-    if adb:
+    if adb or shizuku:
         (panel / 'ambiguous').touch()
         t = uuid.uuid4().hex
         exec_guard('prepare', t, '720x1280', '-', '-', '-', patched)
@@ -175,3 +177,36 @@ elif name == 'settings':
     assert panel_values() == ('800x1440', '330')
     exec_guard('clear', t)
     print('Partial WindowManager write rolls the already applied size back.', flush=True)
+
+    (panel / 'deny').unlink()
+    t = begin('720x1280', '310')
+    await_state(t, 'pending')
+    (panel / 'size').write_text('750x1500')
+    exec_guard('revert', t)
+    await_state(t, 'restored')
+    assert panel_values() == ('750x1500', '330')
+    exec_guard('clear', t)
+    (panel / 'density').write_text('reset')
+    t = begin('-', '305')
+    await_state(t, 'pending')
+    if shizuku:
+        guard.write_text(patched.replace('MP_OWNER=' + owner, 'MP_OWNER=Other'))
+        exec_guard('status', t, error=True)
+        guard.write_text(patched)
+    exec_guard('revert', t)
+    await_state(t, 'restored')
+    assert panel_values() == ('750x1500', 'reset')
+    exec_guard('clear', t)
+    print('Independent override/reset, ownership and external changes passed.', flush=True)
+
+    t = begin('720x1280', '310')
+    await_state(t, 'pending')
+    stop_worker()
+    (state / 'owner').unlink()
+    (state / 'worker.sh').write_text('exit 1')
+    (panel / 'density').write_text('376')
+    exec_guard('recover', t, patched)
+    await_state(t, 'restored')
+    assert panel_values() == ('750x1500', '376')
+    exec_guard('clear', t)
+    print('Legacy snapshot recovered without overwriting an external change.', flush=True)

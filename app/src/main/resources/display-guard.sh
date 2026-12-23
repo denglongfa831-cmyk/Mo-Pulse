@@ -8,6 +8,7 @@ set -f
 op=$1
 token=$2
 uid=$(id -u)
+[ "$uid" = "${MP_UID:-$uid}" ] || { echo '显示执行身份已改变'; exit 42; }
 case "${MP_ADB:-0}:$uid" in
     1:2000) base=/data/local/tmp/mopulse-display-shell ;;
     1:0) base=/data/system/monex-pulse-display ;;
@@ -26,8 +27,6 @@ size_output() { run wm size -d 0; }
 dpi_output() { run wm density -d 0; }
 physical_size() { printf '%s\n' "$1" | sed -n 's/^Physical size: *//p'; }
 physical_dpi() { printf '%s\n' "$1" | sed -n 's/^Physical density: *//p'; }
-size_override() { printf '%s\n' "$1" | sed -n 's/^Override size: *//p'; }
-dpi_override() { printf '%s\n' "$1" | sed -n 's/^Override density: *//p'; }
 rate() { run settings --user 0 get system "$1"; }
 owner_active() { [ "$(run am get-current-user)" = 0 ]; }
 
@@ -74,26 +73,24 @@ write_worker_identity() {
         printf '%s %s %s\n' "$$" "$2" "$boot" > "$dir/.worker-id" &&
         mv -f "$dir/.worker-id" "$dir/worker-id"
 }
+# A malformed override must never be interpreted as an absent override.
+read_field() {
+    case "$1" in
+        size) raw=$(size_output) || return 1; pattern='[0-9]{3,5}x[0-9]{3,5}' ;;
+        density) raw=$(dpi_output) || return 1; pattern='[0-9]{2,4}' ;;
+    esac
+    [ "$(printf '%s\n' "$raw" | grep -c "^Physical $1:")" = 1 ] &&
+        [ "$(printf '%s\n' "$raw" | grep -c "^Override $1:")" -le 1 ] || return 1
+    printf '%s\n' "$raw" | grep -Evq "^(Physical|Override) $1: *$pattern$" && return 1
+    physical=$(printf '%s\n' "$raw" | sed -n "s/^Physical $1: *//p")
+    current=$(printf '%s\n' "$raw" | sed -n "s/^Override $1: *//p")
+    current=${current:-reset}
+}
 capture() {
-    size_text=$(size_output) && dpi_text=$(dpi_output) || return 1
-    if [ "$uid" = 2000 ]; then
-        # Reject ambiguous snapshots instead of interpreting unknown OEM formats as reset.
-        [ "$(printf '%s\n' "$size_text" | grep -c '^Physical size:')" = 1 ] &&
-        [ "$(printf '%s\n' "$dpi_text" | grep -c '^Physical density:')" = 1 ] || return 1
-        printf '%s\n' "$size_text" | grep -Evq '^(Physical|Override) size: *[0-9]{3,5}x[0-9]{3,5}$' && return 1
-        printf '%s\n' "$dpi_text" | grep -Evq '^(Physical|Override) density: *[0-9]{2,4}$' && return 1
-        [ "$(printf '%s\n' "$size_text" | wc -l)" -le 2 ] &&
-        [ "$(printf '%s\n' "$dpi_text" | wc -l)" -le 2 ] || return 1
-    fi
-    base_size=$(physical_size "$size_text")
-    base_dpi=$(physical_dpi "$dpi_text")
-    old_size=$(size_override "$size_text")
-    old_dpi=$(dpi_override "$dpi_text")
-    valid_size "$base_size" && valid_dpi "$base_dpi" || return 1
-    [ -z "$old_size" ] || valid_size "$old_size" || return 1
-    [ -z "$old_dpi" ] || valid_dpi "$old_dpi" || return 1
-    old_size=${old_size:-reset}
-    old_dpi=${old_dpi:-reset}
+    read_field size || return 1
+    base_size=$physical old_size=$current
+    read_field density || return 1
+    base_dpi=$physical old_dpi=$current
     old_min=na
     old_peak=na
     if [ "$want_min" != "-" ]; then
@@ -113,26 +110,30 @@ load_before() {
 load_spec() {
     { read -r want_size && read -r want_dpi && read -r want_min && read -r want_peak; } < "$dir/spec"
 }
-write_size() {
-    mutate wm size "$1" -d 0 > "$dir/command" 2>&1 || return 1
-    value=$(size_output) || return 1
-    case "$1" in
-        reset) [ -z "$(size_override "$value")" ] && [ "$(physical_size "$value")" = "$base_size" ] ;;
-        *) [ "$(size_override "$value")" = "$1" ] || {
-            [ -z "$(size_override "$value")" ] && [ "$(physical_size "$value")" = "$1" ];
-        } ;;
-    esac
-}
-write_dpi() {
-    owner_active || return 1
-    mutate wm density "$1" -d 0 > "$dir/command" 2>&1 || return 1
-    value=$(dpi_output) || return 1
-    case "$1" in
-        reset) [ -z "$(dpi_override "$value")" ] && [ "$(physical_dpi "$value")" = "$base_dpi" ] ;;
-        *) [ "$(dpi_override "$value")" = "$1" ] || {
-            [ -z "$(dpi_override "$value")" ] && [ "$(physical_dpi "$value")" = "$1" ];
-        } ;;
-    esac
+# Only touch a field if the original snapshot (apply) or our target (undo)
+# is still present. Old workers have no per-field intent markers.
+change_field() {
+    kind=$1 original=$2 target=$3 base_value=$4
+    [ "$target" != "-" ] || return 0
+    if [ "$5" = undo ] && [ -f "$dir/owner" ] && [ ! -f "$dir/$kind.intent" ]; then return 0; fi
+    owner_active && read_field "$kind" || return 1
+    [ "$physical" = "$base_value" ] || return 1
+    if [ "$5" = apply ]; then
+        [ "$current" = "$original" ] || return 1
+        [ "$target" != "$current" ] || return 0
+        touch "$dir/$kind.intent" && mutate sync || return 1
+        desired=$target
+    else
+        [ "$current" != "$original" ] || return 0
+        if [ "$current" != "$target" ] && ! { [ "$target" = "$physical" ] && [ "$current" = reset ]; }; then
+            external=1
+            return 0
+        fi
+        desired=$original
+    fi
+    mutate wm "$kind" "$desired" -d 0 > "$dir/command" 2>&1 || return 1
+    read_field "$kind" && [ "$physical" = "$base_value" ] || return 1
+    [ "$current" = "$desired" ] || { [ "$current" = reset ] && [ "$physical" = "$desired" ]; }
 }
 same_rate() {
     [ "$1" = "$2" ] || {
@@ -152,15 +153,19 @@ write_rates() {
     # Widen the range before setting the requested pair. Every step has readback.
     write_rate min_refresh_rate 0 && write_rate peak_refresh_rate "$2" && write_rate min_refresh_rate "$1"
 }
+still_applied() {
+    [ "$2" != "-" ] || return 0
+    read_field "$1" && [ "$physical" = "$3" ] || return 1
+    [ "$current" = "$2" ] || { [ "$current" = reset ] && [ "$physical" = "$2" ]; }
+}
 apply_all() {
-    if [ "$want_size" != "-" ]; then write_size "$want_size" || { fault='系统拒绝分辨率或回读不一致'; return 1; }; fi
-    if [ "$want_dpi" != "-" ]; then write_dpi "$want_dpi" || { fault='系统拒绝 DPI 或回读不一致'; return 1; }; fi
-
+    change_field size "$old_size" "$want_size" "$base_size" apply || { fault='系统拒绝分辨率或回读不一致'; return 1; }
+    change_field density "$old_dpi" "$want_dpi" "$base_dpi" apply || { fault='系统拒绝 DPI 或回读不一致'; return 1; }
 }
 rollback_once() {
     issue=''
-    if [ "$want_size" != "-" ]; then write_size "$old_size" || issue="$issue 分辨率"; fi
-    if [ "$want_dpi" != "-" ]; then write_dpi "$old_dpi" || issue="$issue DPI"; fi
+    change_field size "$old_size" "$want_size" "$base_size" undo || issue="$issue 分辨率"
+    change_field density "$old_dpi" "$want_dpi" "$base_dpi" undo || issue="$issue DPI"
     if [ "$want_min" != "-" ]; then write_rates "$old_min" "$old_peak" || issue="$issue 刷新率策略"; fi
     [ -z "$issue" ]
 }
@@ -175,7 +180,8 @@ restore() {
         fi
         sleep 1
     done
-    publish restored 0 "$1"
+    if [ "$external" = 1 ]; then publish restored 0 '已回退本次修改，保留外部更改'
+    else publish restored 0 "$1"; fi
 }
 launch() {
     # ADB must survive loss of adbd's shell and its controlling descriptors.
@@ -197,7 +203,7 @@ worker() {
         publish failed 0 '无法独立核对 Shell 看门狗身份'
         exit 1
     fi
-    load_spec || { publish aborted 0 '无法读取修改参数'; exit 1; }
+    load_spec || { publish failed 0 '无法读取修改参数'; exit 1; }
     if [ "$op" = recover-worker ]; then
         load_before || { publish failed 0 '无法读取原始事务快照'; exit 1; }
         restore '已恢复上一次未完成的修改'
@@ -240,7 +246,10 @@ worker() {
         fi
         if [ -f "$dir/revert" ]; then restore '已按请求恢复原参数'; break; fi
         if [ -f "$dir/keep" ]; then
-            if touch "$dir/committed" && mutate sync; then
+            if ! owner_active || ! still_applied size "$want_size" "$base_size" ||
+                ! still_applied density "$want_dpi" "$base_dpi"; then
+                restore '无法确认目标值，已尝试回退'
+            elif touch "$dir/committed" && mutate sync; then
                 publish committed 0 '已保留修改'
             else
                 rm -f "$dir/committed"
@@ -276,7 +285,8 @@ if [ "$op" = prepare ]; then
     case "$requested_dpi" in -|reset) ;; *) valid_dpi "$requested_dpi" || fail 'DPI 参数无效' ;; esac
     [ "$requested_min" = "-" ] && [ "$requested_peak" = "-" ] || fail '刷新率不属于显示安全事务'
     mkdir "$dir" 2>/dev/null || fail '存在未清理的安全事务'
-    if ! printf '%s\n' "$token" > "$dir/token" ||
+    if ! printf '%s\n' "${MP_OWNER:-$uid}" > "$dir/owner" ||
+        ! printf '%s\n' "$token" > "$dir/token" ||
         ! printf '%s\n' "$requested_size" "$requested_dpi" "$requested_min" "$requested_peak" > "$dir/spec" ||
         ! printf '%s\n' "$7" > "$dir/worker.sh" || ! publish starting; then
         rm -rf "$dir"
@@ -291,6 +301,9 @@ if [ ! -e "$dir" ]; then
     fail '事务不存在'
 fi
 secure_dir "$dir" && [ "$(cat "$dir/token" 2>/dev/null)" = "$token" ] || fail '存在其他安全事务'
+if [ -f "$dir/owner" ]; then
+    [ "$(cat "$dir/owner")" = "${MP_OWNER:-$uid}" ] || fail '请恢复原授权身份'
+fi
 case "$op" in worker|recover-worker) worker; exit ;; esac
 IFS='|' read -r state deadline message < "$dir/state" || fail '无法读取事务状态'
 case "$op" in
@@ -315,6 +328,12 @@ case "$op" in
         case "$state" in
             starting|ready) publish aborted 0 '恢复检查完成，未发现已写入的更改' ;;
             applying|pending|restoring|failed)
+                # Reuse the legacy snapshot, but run conditional recovery even for
+                # transactions prepared by versions that wrote back unconditionally.
+                if [ ! -f "$dir/owner" ] && [ -n "$3" ]; then
+                    printf '%s\n' "$3" > "$dir/.worker" && mv -f "$dir/.worker" "$dir/worker.sh" ||
+                        fail '无法更新旧版恢复进程'
+                fi
                 rm -f "$dir/worker-id"
                 publish restoring || fail '恢复状态无法保存'
                 launch recover-worker ;;

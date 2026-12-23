@@ -7,7 +7,7 @@ internal const val MAX_TRACE_BYTES = 393216
 
 internal enum class MonitorRead(val id: Int) {
     Foreground(1), Layers(2), Present(3), Identity(4), Focus(5), Trace(6), UiFrames(7), Battery(8), Pids(9),
-    PresentBatch(10), TimeStatsStart(11), TimeStats(12), TimeStatsStop(13), VisibleWindows(14);
+    PresentBatch(10), TimeStatsStart(11), TimeStats(12), TimeStatsStop(13), VisibleWindows(14), TimeStatsStatus(15);
 
     fun arguments(value: String): List<String>? {
         val layers = if (this == PresentBatch) value.split('\n') else emptyList()
@@ -17,6 +17,8 @@ internal enum class MonitorRead(val id: Int) {
             if (!validLayerArgument(value)) return null
         } else if (this == PresentBatch) {
             if (layers.size !in 1..4 || layers.any { !validLayerArgument(it) }) return null
+        } else if (this == TimeStatsStop) {
+            if (!value.matches(Regex("[1-9][0-9]{0,18}"))) return null
         } else if (value.isNotEmpty()) return null
 
         val command = when (this) {
@@ -51,11 +53,23 @@ internal enum class MonitorRead(val id: Int) {
             )
             Present -> listOf("/system/bin/dumpsys", "-t", "2", "SurfaceFlinger", "--latency", value)
             PresentBatch -> listOf("/system/bin/sh", "-c", PRESENT_BATCH, "pulse") + layers
+            TimeStatsStatus -> filtered(
+                "dumpsys -t 2 SurfaceFlinger --timestats -dump",
+                """awk '/^[[:space:]]*statsStart[[:space:]]*=[[:space:]]*[0-9]+$/ {print; found=1}
+                    /Permission Denial|DUMP TIMEOUT|find service|SecurityException/ {exit 1}
+                    END {if (NR && !found) exit 1}'""",
+            )
             TimeStatsStart, TimeStats -> filtered(
                 "dumpsys -t 2 SurfaceFlinger --timestats -dump" + if (this == TimeStatsStart) " -enable" else "",
                 """awk '/^[[:space:]]*(statsStart|displayRefreshRate|renderRate|uid|layerName|packageName|gameMode|totalFrames)[[:space:]]*=|Permission Denial|DUMP TIMEOUT|find service/ {print}'""",
             )
-            TimeStatsStop -> listOf("/system/bin/dumpsys", "-t", "2", "SurfaceFlinger", "--timestats", "-disable")
+            TimeStatsStop -> listOf("/system/bin/sh", "-c", """
+                set -o pipefail
+                epoch=$(dumpsys -t 2 SurfaceFlinger --timestats -dump |
+                    awk '/^[[:space:]]*statsStart[[:space:]]*=/ {print ${'$'}NF}') || exit 1
+                [ "${'$'}epoch" = "$1" ] || exit 1
+                dumpsys -t 2 SurfaceFlinger --timestats -disable
+            """.trimIndent(), "pulse", value)
             Trace -> listOf("/system/bin/sh", "-c", TRACE_COMMAND)
             UiFrames -> filtered(
                 """dumpsys -t 2 gfxinfo "$1" framestats""",
@@ -139,11 +153,13 @@ internal enum class MonitorRead(val id: Int) {
 }
 
 internal interface MonitorSession : AutoCloseable {
+    val owner: ExecutionIdentity
     fun isAlive(): Boolean
     fun read(operation: MonitorRead, value: String = ""): CommandResult
 }
 
 internal class RootMonitorSession(private val process: Process, private val shell: Shell) : MonitorSession {
+    override val owner = ExecutionIdentity.Su
     override fun isAlive(): Boolean = process.isAlive
 
     override fun read(operation: MonitorRead, value: String): CommandResult {

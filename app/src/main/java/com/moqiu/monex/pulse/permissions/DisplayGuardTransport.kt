@@ -11,6 +11,7 @@ internal data class GuardCommand(
     val operation: GuardOperation,
     val token: String = "",
     val targets: List<String> = emptyList(),
+    val owner: ExecutionIdentity? = null,
 ) {
     fun checkedArguments(): List<String>? {
         if (operation == GuardOperation.Inspect) {
@@ -43,8 +44,14 @@ internal object DisplayGuardTransport {
 
     fun arguments(command: GuardCommand, adb: Boolean = false): List<String>? {
         val checked = command.checkedArguments() ?: return null
-        val body = (if (adb) "MP_ADB=1; export MP_ADB\n" else "") + (script ?: return null)
-        val request = if (command.operation == GuardOperation.Prepare) checked + body else checked
+        val owner = command.owner ?: if (adb) ExecutionIdentity.Wireless else ExecutionIdentity.Su
+        if (adb == (owner == ExecutionIdentity.Su)) return null
+        val body = (if (adb) "MP_ADB=1; export MP_ADB\n" else "") +
+            "MP_OWNER=${owner.name}; MP_UID=${owner.uid}\n" + (script ?: return null)
+        val request = when (command.operation) {
+            GuardOperation.Prepare, GuardOperation.Recover -> checked + body
+            else -> checked
+        }
         return listOf("/system/bin/timeout", "-k", "1", "8", "/system/bin/sh", "-c", body, "monex-display") + request
     }
 

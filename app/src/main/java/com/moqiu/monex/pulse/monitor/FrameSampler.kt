@@ -88,7 +88,6 @@ internal class FrameSampler(private val context: Context, private val channel: M
     private var statsMisses = 0
     private var counterWindow: Long? = null
     private var counterEnd: Long? = null
-    private var enabledStats = false
 
     private enum class FrameSource(val label: String) {
         Latency("SurfaceFlinger latency"),
@@ -309,7 +308,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
         // FrameX uses SurfaceFlinger TimeStats; use per-layer cumulative snapshots without
         // clearing global counters or adopting the compositor-wide average.
         val before = System.nanoTime()
-        val first = channel.read(MonitorRead.TimeStatsStart)
+        val first = TimeStatsGuard.start(context, channel)
         val observed = (before + System.nanoTime()) / 2
         if (!first.success) {
             reason = "TimeStats 无法启用（${status(first)}）"
@@ -318,7 +317,6 @@ internal class FrameSampler(private val context: Context, private val channel: M
             nextRead = elapsedMs() + 200
             return
         }
-        enabledStats = first.output.isBlank()
         lastCounts = if (first.output.isNotBlank()) observed to parseTimeStats(first.output) else null
         statsMisses = 0
         bind(FrameSource.TimeStats, null, reason)
@@ -370,8 +368,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
     }
 
     private fun stopTimeStats() {
-        if (enabledStats) runCatching { channel.read(MonitorRead.TimeStatsStop) }
-        enabledStats = false
+        TimeStatsGuard.stop(context, channel)
         lastCounts = null
     }
 

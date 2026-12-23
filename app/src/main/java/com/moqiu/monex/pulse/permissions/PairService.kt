@@ -32,7 +32,7 @@ internal object AdbSession {
     fun reconnect(context: Context) {
         val app = context.applicationContext
         if (service != null || silent?.isActive == true || AdbCommands.link.value.verified ||
-            !app.canDiscover() || PulsePreferences(app).state.value.mode != WorkMode.Adb) return
+            AdbCommands.link.value.probing || !app.canDiscover() || PulsePreferences(app).state.value.mode != WorkMode.Adb) return
         val previous = AdbCommands.link.value
         silent = scope.launch {
             try {
@@ -42,6 +42,7 @@ internal object AdbSession {
                         val port = withTimeoutOrNull(6000) {
                             LocalDiscovery.ports.first { it.connectionPort() != null }.connectionPort()
                         } ?: return@repeat
+                        if (AdbCommands.link.value.let { it.verified || it.probing }) return@withTimeoutOrNull
                         AdbCommands.link.value = Link(busy = true, text = "连接中")
                         if (AdbCommands.attempt(port)) return@withTimeoutOrNull
                         delay(2500)
@@ -50,7 +51,7 @@ internal object AdbSession {
             } finally {
                 if (service == null && currentCoroutineContext().isActive) {
                     LocalDiscovery.stop(app)
-                    if (!AdbCommands.link.value.verified) AdbCommands.link.value = previous
+                    if (AdbCommands.link.value.busy) AdbCommands.link.value = previous
                 }
             }
         }
@@ -151,6 +152,7 @@ class PairService : Service() {
         var failures = 0
         AdbCommands.link.value = Link(text = "等待配对")
         while (currentCoroutineContext().isActive) {
+            if (AdbCommands.link.value.verified) { finish(); return }
             val now = SystemClock.elapsedRealtime()
             val ports = LocalDiscovery.ports.value
             val code = pending

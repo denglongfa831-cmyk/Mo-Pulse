@@ -69,6 +69,7 @@ internal object MonitorDiagnostics {
 
 /** One verified channel for a sampling lane. */
 internal class MonitorChannel(private var session: com.moqiu.monex.pulse.permissions.MonitorSession) : AutoCloseable {
+    val owner get() = session.owner
     private var verifiedAt = elapsedMs()
 
     @Synchronized

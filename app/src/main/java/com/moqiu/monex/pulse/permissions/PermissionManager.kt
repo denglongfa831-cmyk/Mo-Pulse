@@ -47,7 +47,7 @@ class PermissionManager(private val scope: CoroutineScope) {
         refresh()
         scope.launch {
             AdbCommands.link.collect { link ->
-                mutable.value = state.value.copy(adbVerified = link.verified, adbMessage = link.text)
+                mutable.value = state.value.copy(adbVerified = link.verified, adbMessage = link.description)
             }
         }
     }
@@ -80,7 +80,14 @@ class PermissionManager(private val scope: CoroutineScope) {
         )
     }
 
+    internal fun identity(mode: WorkMode): ExecutionIdentity? = when (mode) {
+        WorkMode.Root -> ExecutionIdentity.Su.takeIf { state.value.rootVerified }
+        WorkMode.Adb -> AdbCommands.link.value.identity.takeIf { state.value.adbVerified }
+        WorkMode.Normal -> null
+    }
+
     fun onResume(mode: WorkMode) {
+        if (mode == WorkMode.Adb) AdbCommands.refreshShizuku()
         refresh()
         if (mode == WorkMode.Root && recheckRoot && state.value.rootAvailable) authorize(mode)
     }

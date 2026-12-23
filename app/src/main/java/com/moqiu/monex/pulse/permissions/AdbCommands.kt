@@ -41,15 +41,13 @@ private class Client : AbsAdbConnectionManager() {
     override fun getDeviceName() = "MoPulse"
 }
 
-internal data class Link(val verified: Boolean = false, val busy: Boolean = false,
-    val text: String = "未连接")
-
 internal object AdbCommands : Backend {
     val link = MutableStateFlow(Link())
     private val pool = Executors.newFixedThreadPool(6)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var client: Client? = null
     private var generation = 0L
+    @Volatile private var watching = false
 
     private fun <T> bounded(seconds: Long, task: () -> T): T {
         val future = pool.submit<T> { task() }
@@ -63,25 +61,56 @@ internal object AdbCommands : Backend {
     private var probe: Job? = null
     private val probeLock = Mutex()
 
-    // Resume and permission callbacks can arrive together. Never wait for
-    // a shell on the UI thread or overwrite a newer pairing/disconnect.
+    init {
+        Shizuku.addBinderReceivedListenerSticky { if (watching) refreshShizuku() }
+        Shizuku.addBinderDeadListener { invalidateShizuku("Shizuku 服务已断开") }
+        Shizuku.addRequestPermissionResultListener { _, grant ->
+            if (grant != 0) invalidateShizuku("Shizuku 未授权")
+            else if (watching) refreshShizuku()
+        }
+    }
+
+    @Synchronized fun watchShizuku(enabled: Boolean) {
+        watching = enabled
+        if (enabled) refreshShizuku()
+        else probe?.cancel()
+    }
+
+    @Synchronized private fun invalidateShizuku(reason: String) {
+        if (client != null || !watching) return
+        probe?.cancel()
+        if (!link.value.busy) link.value = Link(text = reason)
+    }
+
+    // Permission and binder presence alone never establish an execution identity.
     @Synchronized fun refreshShizuku() {
         if (client != null) return
         probe?.cancel()
         val ticket = generation
+        if (!link.value.verified && !link.value.busy && shizukuReady())
+            link.value = Link(text = "正在核对 Shizuku 身份", probing = true)
         probe = scope.launch {
-            val uid = probeLock.withLock {
-                ensureActive()
-                if (shizukuReady()) shizukuRun(listOf("/system/bin/id", "-u"), 80) else null
-            }
-            synchronized(this@AdbCommands) {
-                if (!isActive || ticket != generation || client != null) return@synchronized
-                if (uid?.success == true && uid.output.trim() in setOf("2000", "0")) {
-                    link.value = Link(true, text = "已连接")
-                } else if (uid == null && link.value.verified) {
-                    link.value = Link(text = "未连接")
+            do {
+                val result = probeLock.withLock {
+                    ensureActive()
+                    if (!shizukuReady()) null else runCatching {
+                        bounded(6) { shizukuRun(ReadCommand.Identity.arguments.toList(), 80) }
+                    }.getOrElse { CommandResult.failure("Shizuku 身份验证超时") }
                 }
-            }
+                val identity = result?.let { ExecutionIdentity.verify(Transport.Shizuku, it) }
+                synchronized(this@AdbCommands) {
+                    if (!isActive || ticket != generation || client != null) return@launch
+                    when {
+                        identity != null -> link.value = Link(identity)
+                        link.value.busy -> return@launch
+                        result == null || result.error == "Shizuku 未授权" ->
+                            link.value = Link(text = if (Shizuku.pingBinder()) "Shizuku 未授权" else "未连接")
+                        else -> link.value = Link(text = result.error ?: "Shizuku 身份待复核", probing = true)
+                    }
+                }
+                if (!watching || result == null) return@launch
+                delay(if (identity == null) 3000 else 15000)
+            } while (isActive)
         }
     }
 
@@ -96,8 +125,10 @@ internal object AdbCommands : Backend {
             val output = process.inputStream.bufferedReader().use { it.readText() }.take(limit)
             val code = process.waitFor()
             CommandResult(code, output.trim(), if (code == 0) null else output.trim().take(240).ifEmpty { "Shizuku 退出码 $code" })
-        } catch (_: Exception) {
-            CommandResult.failure("Shizuku 命令失败")
+        } catch (e: Exception) {
+            if (generateSequence<Throwable>(e) { it.cause }.any { it is SecurityException })
+                CommandResult.failure("Shizuku 未授权")
+            else CommandResult.failure("Shizuku 命令失败")
         }
     }
 
@@ -105,14 +136,19 @@ internal object AdbCommands : Backend {
         generation++
         val old = client
         client = null
-        link.value = if (shizukuReady()) Link(true, text = "已连接") else Link(text = reason)
+        probe?.cancel()
+        link.value = Link(text = reason)
+        if (watching) refreshShizuku()
         if (old != null) scope.launch { runCatching { old.disconnect() } }
     }
 
     // Pairing and connecting are separate operations. Only a verified connection is published.
     suspend fun attempt(port: Int, code: String? = null): Boolean {
         require(port in 1024..65535 && (code == null || validPairCode(code)))
-        val ticket = synchronized(this) { ++generation }
+        val ticket = synchronized(this) {
+            if (link.value.identity?.transport == Transport.Shizuku) return false
+            ++generation
+        }
         var next: Client? = null
         try {
             val candidate = withContext(Dispatchers.IO) {
@@ -134,7 +170,7 @@ internal object AdbCommands : Backend {
                     val previous = client
                     client = candidate
                     if (previous != null) scope.launch { runCatching { previous.disconnect() } }
-                    link.value = Link(true, text = "已连接")
+                    link.value = Link(ExecutionIdentity.Wireless)
                     heartbeat(candidate)
                 }
             }
@@ -201,7 +237,13 @@ internal object AdbCommands : Backend {
     }
 
     private fun run(args: List<String>, limit: Int = 4096, c: Client? = client, trace: Boolean = false): CommandResult {
-        if (c == null) return shizukuRun(args, limit)
+        if (c == null) {
+            val owner = link.value.identity
+            if (owner?.transport != Transport.Shizuku) return CommandResult.failure("Shizuku 身份待复核")
+            val result = shizukuRun(args, limit)
+            if (result.exitCode == -1 || result.exitCode == 42) refreshShizuku()
+            return if (owner == link.value.identity) result else CommandResult.failure("Shizuku 会话已变更")
+        }
         if (c !== client) return CommandResult.failure("ADB 未连接")
         return try {
             val result = raw(c, args, limit, trace)
@@ -216,39 +258,47 @@ internal object AdbCommands : Backend {
         run(listOf("/system/bin/timeout", "5") + command.arguments)
     }
     override suspend fun display(command: GuardCommand) = withContext(Dispatchers.IO) {
-        DisplayGuardTransport.arguments(command, adb = true)?.let { run(it) }
+        val c = client
+        if (command.owner == null || command.owner != link.value.identity ||
+            (c != null) != (command.owner == ExecutionIdentity.Wireless))
+            return@withContext CommandResult.failure("显示事务的授权身份已改变")
+        DisplayGuardTransport.arguments(command, adb = true)?.let { run(it, c = c) }
             ?: CommandResult.failure("拒绝无效显示参数")
     }
     override suspend fun collapseShade() = withContext(Dispatchers.IO) {
         run(listOf("/system/bin/timeout", "2", "/system/bin/cmd", "statusbar", "collapse"))
     }
 
-    fun rate(values: List<String>): CommandResult {
-        val args = if (values.isEmpty()) listOf("read") else {
-            if (values.size != 4 || values.any { !it.matches(Regex("""null|[0-9]{1,4}([.][0-9]{1,6})?""")) })
-                return CommandResult.failure("无效刷新率参数")
-            listOf("write") + values
-        }
-        val body = javaClass.getResourceAsStream("/adb-rate.sh")?.bufferedReader()?.use { it.readText() }
-            ?: return CommandResult.failure("ADB 策略资源不可用")
-        return run(listOf("/system/bin/timeout", "11", "/system/bin/sh", "-c", body, "adb-rate") + args)
+    fun rate(owner: ExecutionIdentity, arguments: List<String>): CommandResult {
+        val c = client
+        if (owner != link.value.identity || (c != null) != (owner == ExecutionIdentity.Wireless))
+            return CommandResult.failure("刷新率授权身份已改变")
+        val args = rateArguments(owner, arguments) ?: return CommandResult.failure("无效刷新率请求")
+        return run(args, c = c)
     }
 
     override fun openMonitor(report: (String) -> Unit): MonitorSession? {
         val c = client ?: run {
-            if (!shizukuReady()) return null
+            val verified = link.value.identity ?: return null
+            if (verified.transport != Transport.Shizuku || !shizukuReady()) return null
             return object : MonitorSession {
+                override val owner = verified
                 private var closed = false
-                override fun isAlive() = !closed && shizukuReady()
+                override fun isAlive() = !closed && owner == link.value.identity && shizukuReady()
                 override fun close() { closed = true }
                 override fun read(operation: MonitorRead, value: String): CommandResult {
                     val args = operation.arguments(value) ?: return CommandResult.failure("无效监测参数")
-                    return shizukuRun(args, if (operation == MonitorRead.Trace) MAX_TRACE_BYTES * 2 else 200000)
+                    if (!isAlive()) return CommandResult.failure("Shizuku 会话已变更")
+                    val checked = if (operation == MonitorRead.TimeStatsStart || operation == MonitorRead.TimeStatsStop)
+                        listOf("/system/bin/sh", "-c", """[ "$(id -u)" = "${owner.uid}" ] || exit 42; exec "$@" """, "pulse") + args
+                    else args
+                    return run(checked, if (operation == MonitorRead.Trace) MAX_TRACE_BYTES * 2 else 200000, null)
                 }
             }
         }
         if (!runCatching { identity(c) }.getOrDefault(false)) { lost(c); return null }
         return object : MonitorSession {
+            override val owner = ExecutionIdentity.Wireless
             private var closed = false
             override fun isAlive() = !closed && client === c
             override fun close() { closed = true }
@@ -260,7 +310,7 @@ internal object AdbCommands : Backend {
     }
 }
 
-internal fun CommandResult.isShellIdentity() = success && output.trim() == "2000"
+internal fun CommandResult.isShellIdentity() = ExecutionIdentity.verify(Transport.Wireless, this) != null
 
 internal fun shellRequest(args: List<String>, marker: String, trace: Boolean = false): ByteArray {
     require(marker.matches(Regex("MP[a-f0-9]{32}")))

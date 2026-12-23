@@ -33,6 +33,7 @@ state = Path(os.environ['MO_TEST_SETTINGS'])
 data = json.loads(state.read_text())
 key = namespace + ':' + name
 if op == 'get':
+    if key == os.environ.get('READ_FAIL'): sys.exit(2)
     print(data.get(key, 'null'))
     sys.exit(0)
 if key == os.environ.get('MO_TEST_DENY'):
@@ -55,12 +56,15 @@ with tempfile.TemporaryDirectory() as base:
     state = folder / "database.json"
     binder = folder / "binder"
     for name, code in {
-        "service": '#!/bin/sh\necho "$*" >> "$BINDER"\n',
+        "service": '#!/bin/sh\necho "$*" >> "$BINDER"\n[ "$FROZEN" = yes ] || echo "$5" > "$BINDER.mode"\n',
         "settings": settings,
         "dumpsys": """#!/bin/sh
 case "$*" in
 *package*) [ "$GRANT" = yes ] && echo 'android.permission.WRITE_SECURE_SETTINGS: granted=true' ;;
-*SurfaceFlinger*) echo "$MO_TEST_DUMP" ;;
+*SurfaceFlinger*)
+    if [ -f "$BINDER.mode" ]; then
+        echo "$MO_TEST_DUMP" | sed "s/^activeMode=//;s/^{id=$(cat "$BINDER.mode"),/activeMode=&/"
+    else echo "$MO_TEST_DUMP"; fi ;;
 esac
 """,
         "id": '#!/bin/sh\necho "$MO_TEST_UID"\n',
@@ -74,6 +78,7 @@ esac
         body = script if uid == '0' else adb
         dump = 'activeMode={id=3, resolution=1080x2400, ' + field + '=90.00 Hz}'
         dump += '\n{id=5, resolution=1080x2400, ' + field + '=120.00 Hz}'
+        dump += '\n{id=8, resolution=1080x2400, ' + field + '=60.00 Hz}'
         env = dict(os.environ, MO_TEST_UID=uid, MO_TEST_SETTINGS=str(state), MO_TEST_DUMP=dump,
                    BINDER=str(binder), GRANT="yes")
         env.update(changes)
@@ -87,13 +92,48 @@ esac
     for key in ('vsyncRate', 'refreshRate'):
         assert run('0','0','read',field=key).endswith('active|3|1080x2400|90.00')
         assert run('2000','read',field=key) == 'policy|null|90\nactive|3|1080x2400|90.00'
-    assert 'applied' in run('0','0','apply','120')
+    before = ('null', '90', 'null', 'null', 'null', '3@1080x2400@90.00')
+    target = ('120',) * 5 + ('5@1080x2400@120.00',)
+    for changes in [dict(MO_TEST_UID='2000'), dict(MO_TEST_USER='10'),
+                    dict(READ_FAIL='secure:min_refresh_rate'), dict(MO_TEST_DUMP=''),
+                    dict(MO_TEST_DENY='secure:peak_refresh_rate'), dict(MO_TEST_DENY='system:user_refresh_rate')]:
+        run('0','0','apply', *before, *target, fail=True, **changes)
+        assert json.loads(state.read_text()) == initial and not binder.exists()
+    run('0','0','apply', *before, *target, fail=True, FROZEN='yes')
+    assert json.loads(state.read_text()) == initial
+    binder.unlink()
+    assert run('0','0','apply', *before, *target) == 'verified'
     assert len(json.loads(state.read_text())) == 5
     assert binder.read_text().strip() == 'call SurfaceFlinger 1035 i32 5'
-    assert 'restored' in run('0','0','restore','null','90','null','null','null','3')
+    assert run('0','0','read').endswith('active|5|1080x2400|120.00')
+    run('0','0','restore', *target, *before, fail=True, MO_TEST_DENY='secure:min_refresh_rate')
+    remaining = ('null', '90', *target[2:])
+    assert run('0','0','restore', *remaining, *before) == 'verified'
     assert json.loads(state.read_text()) == initial
     assert binder.read_text().endswith('call SurfaceFlinger 1035 i32 3\n')
+    assert run('0','0','apply', *before, *target) == 'verified'
+    changed = json.loads(state.read_text()) | {'secure:min_refresh_rate':'75'}
+    state.write_text(json.dumps(changed))
+    run('0','0','restore', *target, *before, fail=True)
+    assert json.loads(state.read_text()) == changed
+    def external(values): return (*values[:2], '75', *values[3:])
+    assert run('0','0','restore', *external(target), *external(before)) == 'verified'
+    assert json.loads(state.read_text()) == initial | {'secure:min_refresh_rate':'75'}
+    state.write_text(json.dumps(initial))
     binder.unlink()
+    (folder / 'binder.mode').unlink()
+    custom = ('default', '0', '-1', '90.5', 'null', before[-1])
+    keys = [low, peak, 'secure:min_refresh_rate', 'secure:peak_refresh_rate', 'system:user_refresh_rate']
+    baseline = dict(zip(keys[:4], custom[:4]))
+    state.write_text(json.dumps(baseline))
+    sixty = ('60.0',) * 5 + ('8@1080x2400@60.00',)
+    for op, src, dst in [('apply', custom, target), ('apply', target, sixty), ('restore', sixty, custom)]:
+        assert run('0', '0', op, *src, *dst) == 'verified'
+    assert json.loads(state.read_text()) == baseline
+    assert binder.read_text().splitlines() == ['call SurfaceFlinger 1035 i32 ' + i for i in ['5','8','3']]
+    binder.unlink()
+    (folder / 'binder.mode').unlink()
+    state.write_text(json.dumps(initial))
     print('Root five-field lock, physical mode selection and restore passed.')
     update = ('write', 'null', '90', '120', '120')
     for options in [dict(GRANT='no'), dict(MO_TEST_USER='10'), dict(MO_TEST_UID='0'),

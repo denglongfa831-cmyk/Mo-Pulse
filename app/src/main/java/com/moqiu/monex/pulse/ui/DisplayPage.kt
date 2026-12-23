@@ -188,20 +188,21 @@ internal fun DisplayChangePreview(
 ) {
     val focus = LocalFocusManager.current
     DisplayModal(title, onDismiss = onDismiss) { close ->
-        val size = when (val requested = change.size) {
+        val preview = controls.restoreTargets(change)
+        val size = when (val requested = preview.size) {
             is Change.Set -> requested.value
             Change.Reset -> original.size.value
             Change.Unchanged -> null
         }
-        val dpi = when (val requested = change.dpi) {
+        val dpi = when (val requested = preview.dpi) {
             is Change.Set -> requested.value
             Change.Reset -> original.density.value
             Change.Unchanged -> null
         }
         StatusLine(Glyph.Shield, "15 秒内确认保留", "超时自动恢复修改前的值。")
         if (change.isEmpty) Caption("当前参数已与目标一致。")
-        if (change.size != Change.Unchanged) InfoRow("分辨率", "${display.naturalLogicalSize ?: "不可用"} → ${size ?: "不可用"}")
-        if (change.dpi != Change.Unchanged) InfoRow("显示密度", "${display.logicalDpi.text()} → ${dpi ?: "不可用"} DPI")
+        if (preview.size != Change.Unchanged) InfoRow("分辨率", "${display.naturalLogicalSize ?: "不可用"} → ${size ?: "不可用"}")
+        if (preview.dpi != Change.Unchanged) InfoRow("显示密度", "${display.logicalDpi.text()} → ${dpi ?: "不可用"} DPI")
         val base = original.size.value
         if (size != null && base != null && aspectChanged(base, size)) Caption("比例变化可能改变部分应用的布局。")
         if (size != null && base != null && (size.width > base.width || size.height > base.height)) {

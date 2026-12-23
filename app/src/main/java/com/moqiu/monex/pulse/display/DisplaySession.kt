@@ -2,6 +2,8 @@ package com.moqiu.monex.pulse.display
 
 import android.content.Context
 import com.moqiu.monex.pulse.monitor.MonitorRuntime
+import com.moqiu.monex.pulse.monitor.TimeStatsGuard
+import com.moqiu.monex.pulse.permissions.AdbCommands
 import com.moqiu.monex.pulse.permissions.PermissionManager
 import com.moqiu.monex.pulse.permissions.WorkMode
 import com.moqiu.monex.pulse.preferences.PulsePreferences
@@ -33,8 +35,8 @@ internal class DisplaySession private constructor(context: Context) {
 
     init {
         scope.launch {
-            combine(preferences.state, com.moqiu.monex.pulse.permissions.AdbCommands.link) { prefs, link ->
-                prefs.mode to link.verified
+            combine(preferences.state, AdbCommands.link) { prefs, link ->
+                prefs.mode to (link.verified || link.probing)
             }.distinctUntilChanged().collect { (mode, verified) ->
                 if (mode == WorkMode.Adb && !verified) com.moqiu.monex.pulse.permissions.AdbSession.reconnect(context)
             }
@@ -42,6 +44,7 @@ internal class DisplaySession private constructor(context: Context) {
         scope.launch {
             var last = preferences.state.value.mode
             preferences.state.map { it.mode }.distinctUntilChanged().collect { mode ->
+                AdbCommands.watchShizuku(mode == WorkMode.Adb)
                 if (last != mode) {
                     MonitorRuntime.requestStop(context)
                     if (last == WorkMode.Root) permissions.leaveRoot()
@@ -53,11 +56,13 @@ internal class DisplaySession private constructor(context: Context) {
             }
         }
         scope.launch {
-            combine(preferences.state, permissions.state) { prefs, permission ->
-                permission.verified(prefs.mode)
-            }.distinctUntilChanged().collect {
+            combine(preferences.state, permissions.state) { prefs, _ ->
+                prefs.mode to permissions.identity(prefs.mode)
+            }.distinctUntilChanged().collect { (mode, identity) ->
                 rates.refresh()
-                if (!it && preferences.state.value.mode == WorkMode.Adb &&
+                if (identity != null) scope.launch(Dispatchers.IO) { TimeStatsGuard.recover(context, mode, identity) }
+                if (mode == WorkMode.Adb) controls.identityChanged(identity)
+                if (identity == null && mode == WorkMode.Adb && !AdbCommands.link.value.probing &&
                     MonitorRuntime.state.value.let { state -> state.running || state.initializing }
                 ) MonitorRuntime.requestStop(context)
             }
