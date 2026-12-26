@@ -1,16 +1,16 @@
 # MoPulse
 
-## MoPulse 2.1.7 更新公告
+## MoPulse 2.1.8 更新公告
 
-修复了启动时 Shizuku 重连冲突的问题，改进了 Root 与 Shell 权限识别，并完善了显示设置恢复记录。
+精简首页、显示、监测和记录等页面的提示，优化小屏和大字体布局。分辨率与 DPI 更易对照，应用前仍可预览，15 秒内未确认会自动回退。
 
-**[点击下载 MoPulse 2.1.7（ARM64，约 9 MB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.1.7.apk)**
+**[下载 MoPulse 2.1.8（ARM64，约 9 MB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.1.8.apk)**
 
-> **升级提示**：2.1.7 启用了新的应用签名。已安装旧版的用户请先导出需要保留的记录，再卸载旧版并安装新版。卸载会删除本地记录和设置，导出的文件仅供留存。
+> **升级提示**：2.1.8 更换了签名，无法覆盖安装 2.1.7 或更早版本。请先导出需要留存的记录，再卸载旧版并安装新版。卸载会清除本地记录和设置，导出文件无法导回。
 
 ## 简介
 
-MoQiu 开发的 Android 显示管理与专业性能监测工具，原名 MONEX Pulse。正式版本号为 2.1.7，应用包名为 `com.moqiu.monex.pulse`，支持 Android 13/API 33 及以上，安装包为 ARM64。
+MoQiu 开发的 Android 显示管理与专业性能监测工具，原名 MONEX Pulse。应用包名为 `com.moqiu.monex.pulse`，支持 Android 13/API 33 及以上，安装包为 ARM64。
 
 支持 Root、ADB 免 Root（本机无线调试配对）和普通只读三种模式，并可通过 Shizuku 授权使用 ADB 命令通道。界面采用 Glasmio 真实液态玻璃（动态背景采样与实时折射），可在设置中调节玻璃透明度，并开启「动态降级」：滚动和切页时临时降为模糊、静止后恢复完整折射，兼顾流畅与质感。
 
@@ -39,7 +39,7 @@ MoQiu 开发的 Android 显示管理与专业性能监测工具，原名 MONEX P
 ./gradlew :app:assembleAcceptance :app:lintAcceptance :app:testDebugUnitTest
 ```
 
-验收 APK 位于 `app/build/outputs/apk/acceptance/app-acceptance.apk`。该构建沿用前期交付签名配置并启用 R8、资源裁剪。源码压缩包只提供构建输入和项目文档。使用不同机器自建时，签名取自本机调试证书。使用 `assembleRelease` 可获得待由发布方正式签名的 APK。
+验收 APK 位于 `app/build/outputs/apk/acceptance/app-acceptance.apk`。验收版启用 R8 和资源裁剪。未配置密钥库时，验收版使用本机调试证书，无法覆盖安装正式版。`./gradlew :app:assembleRelease` 生成未签名的 APK。自 2.1.8 起使用固定的 Release 签名。[签名及自动构建说明](docs/SIGNING.md)
 
 项目与依赖锁位于 [app/gradle.lockfile](app/gradle.lockfile)。Glasmio 上游 AAR 校验值和资源过滤规则见 [tools/prepare-glasmio.py](tools/prepare-glasmio.py)。完整依赖、作者和用途见 [第三方清单](app/src/main/assets/opensource/NOTICE.txt)。
 

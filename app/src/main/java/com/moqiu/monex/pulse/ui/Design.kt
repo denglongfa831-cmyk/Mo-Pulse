@@ -30,7 +30,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -221,14 +220,6 @@ internal fun Txt(
 
 @Composable
 internal fun Caption(text: String, modifier: Modifier = Modifier) = Txt(text, Type.Detail, modifier, palette.muted)
-
-@Composable
-internal fun SectionTitle(text: String, trailing: String? = null) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Txt(text, Type.Section, Modifier.weight(1f).semantics { heading() })
-        trailing?.let { Txt(it, Type.Label, color = palette.muted) }
-    }
-}
 
 @Composable
 internal fun Panel(

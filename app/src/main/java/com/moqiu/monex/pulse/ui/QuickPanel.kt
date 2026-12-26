@@ -65,7 +65,7 @@ internal fun QuickPanel(
     }
     val capture by remember {
         CaptureRecorder.state.map { it.copy(samples = 0, seconds = 0) }.distinctUntilChanged()
-    }.collectAsState(CaptureRecorder.state.value)
+    }.collectAsState(remember { CaptureRecorder.state.value })
     val windows by MonitorRuntime.windows.collectAsState()
     val showing = windows.mounted.isNotEmpty()
     var editing by remember { mutableStateOf(false) }
@@ -97,10 +97,10 @@ internal fun QuickPanel(
                                 horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Icon(Glyph.Pulse, Modifier.size(23.dp), palette.accent)
                                 Txt(if (editing) "自定义时长" else "MoPulse", Type.Section, Modifier.weight(1f))
-                                if (!allowed && visible) Caption(if (root.checking) "验证中" else "请验证 Root 或 ADB")
                                 GlassSurface(Modifier.size(34.dp).semantics { contentDescription = "关闭" },
                                     shape = Pill, onClick = dismiss) { Icon(Glyph.Close, Modifier.size(17.dp)) }
                             }
+                            if (!allowed && visible) Caption(if (root.checking) "验证中" else "请验证 Root 或 ADB")
                             if (editing) {
                                 DurationEditor(limit, { editing = false }) { limit = it; editing = false }
                             } else {
@@ -221,22 +221,15 @@ private fun RateChoices(session: DisplaySession, allowed: Boolean) {
         }
     }
     if (!rate.writing) {
-        when {
-            safety.recoveryRequired -> Caption("请先在显示页完成恢复")
-            rate.adb && rate.applied && !reached -> Caption("当前物理模式待复核")
-            rate.adb -> Caption(rate.message.orEmpty())
-            rate.failure -> Caption(rate.message.orEmpty().take(48))
-            target == null && rate.hasReceipt -> Caption("策略未确认，可恢复系统默认")
-            target != null && !reached -> Caption("尚未达到 ${formatHz(target)} Hz")
-            rates.size < 2 -> Caption("当前分辨率无可切换档位")
-        }
+        if (safety.recoveryRequired) Caption("请先在显示页完成恢复")
+        else rateFeedback(rate, actual, rates)?.let { Caption(it) }
     }
 }
 
 @Composable
 private fun RecordClock(limit: Long?) {
     val time by remember { CaptureRecorder.state.map { it.seconds }.distinctUntilChanged() }
-        .collectAsState(CaptureRecorder.state.value.seconds)
+        .collectAsState(remember { CaptureRecorder.state.value.seconds })
     val text = limit?.let { "剩 " + elapsedLabel((it - time).coerceAtLeast(0)) } ?: elapsedLabel(time)
     Txt(text, Type.Detail, color = palette.accent)
 }
@@ -305,7 +298,7 @@ private fun DurationEditor(initial: Long?, cancel: () -> Unit, accept: (Long) ->
             }
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    AdaptiveColumns {
         QuickKey("取消", Modifier.weight(1f), click = cancel)
         QuickKey(if ((seconds.toIntOrNull() ?: 0) > 59) "秒数须小于 60" else "确定",
             Modifier.weight(1f), value != null, value != null) { value?.let(accept) }

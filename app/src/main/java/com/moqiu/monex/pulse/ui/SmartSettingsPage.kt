@@ -125,12 +125,12 @@ private fun SmartDuration(title: String, limit: Boolean, initial: Long?, dismiss
     val duration = quickDuration(minutes, seconds)
         ?: 0L.takeIf { !limit && (minutes + seconds).toLongOrNull() == 0L }
     DisplayModal(title, sheet = true, onDismiss = dismiss) { close ->
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        AdaptiveColumns {
             NumberInput("分钟", "分", minutes, { minutes = it.take(4) }, Modifier.weight(1f))
             NumberInput("秒钟", "秒", seconds, { seconds = it.take(2) }, Modifier.weight(1f))
         }
         if ((seconds.toIntOrNull() ?: 0) >= 60) Caption("秒数应在 0 到 59 之间")
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        AdaptiveColumns {
             ReportTextButton(if (limit) "不限时" else "取消", Modifier.weight(1f)) {
                 if (limit) save(null) else close()
             }

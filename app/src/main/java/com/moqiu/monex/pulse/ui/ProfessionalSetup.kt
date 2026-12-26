@@ -65,11 +65,10 @@ internal fun ProfessionalSetup(
                 val done = required - checks.missing().size - if (permission.verified(mode)) 0 else 1
                 SectionTitle("权限检查", "$done / $required")
                 Meter(done.toFloat() / required)
-                Caption("通过检查后可使用监测、悬浮监视窗和通知快捷控制。")
                 DisplayDivider()
                 SetupRow("${mode.label}授权", permission.description(mode), permission.verified(mode),
                     if (permission.checking) "验证中" else "验证", enabled = !permission.checking && mode == com.moqiu.monex.pulse.permissions.WorkMode.Root, action = verifyRoot)
-                SetupRow("悬浮窗", "在游戏上显示悬浮监视窗", checks.overlay, "去授权") {
+                SetupRow("悬浮窗", "在其他应用上显示读数", checks.overlay, "去授权") {
                     go(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg), Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
                 }
                 SetupRow("监测通知", if (checks.channelBlocked) "系统关闭了监测通知类别" else "查看实时读数和快捷控制",
@@ -84,14 +83,14 @@ internal fun ProfessionalSetup(
                 }
                 DisplayDivider()
                 DisplaySectionTitle("持续采集")
-                SetupRow("忽略电池优化", "减少系统休眠对持续采集的中断", checks.batteryExempt, "去设置") {
+                SetupRow("忽略电池优化", "减少休眠导致的采集中断", checks.batteryExempt, "去设置") {
                     go(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), detail)
                 }
                 if (checks.vendorReviewRequired) {
                     DisplayDivider()
                     Txt("ColorOS 后台运行与自启动", Type.Body)
-                    Caption((if (checks.vendorReviewed) "已人工确认检查。" else "等待人工确认。") +
-                        " Android 无法核实厂商开关。请检查允许后台运行、自启动或同类选项，随后确认。")
+                    Caption(if (checks.vendorReviewed) "已手动检查，系统无法核实开关状态。"
+                        else "系统无法核实开关状态，请手动检查后台运行和自启动权限。")
                     InfoRow("Android 后台状态", if (checks.backgroundRestricted) "报告受限" else "未报告受限")
                     InfoRow("采集服务", if (service.running) "运行中" else if (service.initializing) "正在启动" else "未运行")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

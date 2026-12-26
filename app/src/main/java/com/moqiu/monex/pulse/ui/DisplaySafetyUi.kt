@@ -14,16 +14,15 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun DisplaySafetyPage(safety: DisplaySafety, retry: () -> Unit) {
     Panel {
-        StatusLine(Glyph.Shield, "强制确认已开启", "分辨率与 DPI 分别保存，超时自动回退。")
-        InstrumentValue("15", "秒", 40, true)
+        StatusLine(Glyph.Shield, "强制确认已开启", "15 秒内未确认，自动恢复修改前的值。")
         Divider()
         InfoRow("事务状态", safety.phase ?: if (safety.recoveryRequired) "需要恢复检查" else "空闲")
         Divider()
         InfoRow("分辨率及 DPI", if (safety.capability.canChangeSize) "工具与回读可用" else "只读", safety.capability.reason)
     }
     Module("恢复机制") {
-        Caption("独立特权看门狗在写入前保存快照，并在每次写入后回读。未主动保留时恢复此次修改前的值。分辨率和 DPI 分别保存并恢复原值。")
-        Caption("如果系统重启或回退进程也被终止，重新打开应用后会通过原授权通道 检查未完成事务。权限无法使用时会保留记录并等待恢复。")
+        Caption("分辨率与 DPI 分别备份和恢复，写入后核对结果。")
+        Caption("重启或回退中断后，重新打开应用会通过原授权通道检查。授权失效时保留记录，等待恢复。")
         safety.notice?.let { GlassNotice(it) }
         if (safety.recoveryRequired) Action("重新检查并恢复", Modifier.fillMaxWidth(), onClick = retry)
     }
@@ -57,7 +56,7 @@ internal fun DisplayConfirmationLayer(safety: DisplaySafety, controls: DisplayCo
                         Txt("$remaining 秒", Type.Metric, color = if (remaining <= 5) dangerColor() else palette.link)
                     }
                     Meter(remaining / 15f)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdaptiveColumns {
                         Action("立即恢复", Modifier.weight(1f), enabled = !safety.decisionWaiting, onClick = controls::revert)
                         Action("保留修改", Modifier.weight(1f), prominent = true,
                             enabled = remaining > 0 && !safety.decisionWaiting, onClick = controls::confirm)

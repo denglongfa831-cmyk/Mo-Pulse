@@ -93,7 +93,7 @@ internal fun ComparePage(ids: List<String>, close: () -> Unit) {
             ReportTabs(overlay.keys.map(ChartMetric::label), overlay.keys.indexOf(selectedMetric)) {
                 chartMetric = overlay.keys.elementAt(it)
             }
-            if (lines.isEmpty()) StatusLine(Glyph.Pulse, "没有可见曲线", "打开下方记录或选择其他指标。")
+            if (lines.isEmpty()) StatusLine(Glyph.Pulse, "没有可见曲线")
             else ProfessionalChart(selectedMetric, lines, if (linked) shared else separate.getValue(selectedMetric), openFull = { full = true })
             DisplayCard {
                 reports.forEachIndexed { index, report ->
@@ -115,7 +115,6 @@ internal fun ComparePage(ids: List<String>, close: () -> Unit) {
                 if (hidden.isNotEmpty()) ReportTextButton("显示全部", Modifier.fillMaxWidth()) { hidden = emptySet() }
             }
         } else Caption("暂无可绘制的对比数据")
-        Caption("比较结果需结合各条记录的设置、时长与测试场景。")
         if (image) {
             ReportImagePage(reports, base, close = { image = false })
         }
@@ -124,7 +123,7 @@ internal fun ComparePage(ids: List<String>, close: () -> Unit) {
                 ReportTabs(overlay.keys.map(ChartMetric::label), overlay.keys.indexOf(selectedMetric)) {
                     chartMetric = overlay.keys.elementAt(it)
                 }
-                if (lines.isEmpty()) StatusLine(Glyph.Pulse, "没有可见曲线", "打开下方记录或选择其他指标。")
+                if (lines.isEmpty()) StatusLine(Glyph.Pulse, "没有可见曲线")
                 else ProfessionalChart(selectedMetric, lines, if (linked) shared else separate.getValue(selectedMetric), full = true)
             }
         }
@@ -139,8 +138,8 @@ private fun ComparisonValues(reports: List<CaptureReport>, base: Int, selected: 
     val max = (cells.maxOfOrNull { abs(it.value ?: 0.0) } ?: 0.0).coerceAtLeast(.0001)
     DisplayCard {
         Column(Modifier.padding(horizontal = 11.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                DisplaySectionTitle("数值对比", Modifier.weight(1f))
+            LabelRow {
+                DisplaySectionTitle("数值对比")
                 ReportTextButton(selected) { choose = true }
             }
             Caption("基准 ${base + 1} · ${reports[base].item.displayTitle}")

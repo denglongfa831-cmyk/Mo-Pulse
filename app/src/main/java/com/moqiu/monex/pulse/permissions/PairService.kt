@@ -3,9 +3,11 @@ package com.moqiu.monex.pulse.permissions
 import android.app.*
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ResultReceiver
 import android.os.SystemClock
+import android.widget.Toast
 import com.moqiu.monex.pulse.R
 import com.moqiu.monex.pulse.preferences.PulsePreferences
 import kotlinx.coroutines.*
@@ -14,7 +16,7 @@ import kotlinx.coroutines.flow.first
 internal fun validPairCode(code: String) = code.length == 6 && code.all { it in '0'..'9' }
 
 internal fun Context.canDiscover() = Build.VERSION.SDK_INT < 37 ||
-    checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") == 0
+    checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED
 
 internal fun Context.canNotifyPair(): Boolean {
     val manager = requireNotNull(getSystemService(NotificationManager::class.java))
@@ -119,7 +121,7 @@ class PairService : Service() {
                         delay(150000)
                         if (!AdbCommands.link.value.verified) {
                             AdbCommands.link.value = Link(text = "连接已断开")
-                            android.widget.Toast.makeText(this@PairService, "连接超时，请重新开启无线调试", 0).show()
+                            Toast.makeText(this@PairService, "连接超时，请重新开启无线调试", Toast.LENGTH_SHORT).show()
                         }
                         finish()
                     }
@@ -184,7 +186,7 @@ class PairService : Service() {
                 tried = connect
                 AdbCommands.link.value = Link(busy = true, text = "连接中")
                 if (AdbCommands.attempt(connect)) {
-                    android.widget.Toast.makeText(this, "ADB 已连接", 0).show()
+                    Toast.makeText(this, "ADB 已连接", Toast.LENGTH_SHORT).show()
                     finish()
                     return
                 }

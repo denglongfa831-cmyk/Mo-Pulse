@@ -131,7 +131,7 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
     }
     if (!selecting) QuickCapturePanel()
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        DisplaySectionTitle(if (selecting) "已选 ${chosen.size} 条" else "历史记录 · ${visible.size}", Modifier.weight(1f))
+        DisplaySectionTitle(if (selecting) "已选 ${chosen.size} 条" else "历史记录", Modifier.weight(1f))
         ReportIconButton(Glyph.Filter, "筛选与排序", selected = filters != HistoryFilters()) { filterMenu = true }
         ReportTextButton(if (selecting) "完成" else "多选", enabled = history.isNotEmpty() || selecting) {
             selecting = !selecting
@@ -141,12 +141,11 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
     ReportField(query, "搜索应用、日期或备注", search = true) { query = it.take(140); limit = 24 }
     if (selecting) {
         DisplayCard {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            LabelRow {
                 ReportTextButton(if (chosen.isEmpty()) "全选" else "取消选择",
                     enabled = chosen.isNotEmpty() || !rows.isNullOrEmpty()) {
                     select(if (chosen.isEmpty()) visible.map(CaptureItem::id) else emptyList())
                 }
-                Spacer(Modifier.weight(1f))
                 ReportTextButton("性能对比", enabled = chosen.size in 2..4, emphasized = true) {
                     compare = ArrayList(history.map(CaptureItem::id).filter { it in chosen })
                 }
@@ -165,7 +164,7 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
                 }
             }
         }
-        if (chosen.size !in 2..4) Caption("选择 2–4 条性能记录进行对比")
+        if (chosen.size !in 2..4) Caption("对比需选 2–4 条记录")
     }
     if (problem) StatusLine(Glyph.Info, "无法删除选中的记录", error = true)
     if (filters != HistoryFilters() || query.isNotEmpty()) {
@@ -174,9 +173,9 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
             ReportTextButton("清除条件") { filters = HistoryFilters(); query = ""; limit = 24 }
         }
     }
-    if (rows != null && visible.isEmpty()) Panel {
-        if (history.isEmpty()) StatusLine(Glyph.Record, "暂无性能记录", "开始记录后切换到目标应用，结束后可在此查看报告。")
-        else StatusLine(Glyph.Search, "没有匹配项", "更换关键词或清除筛选条件。")
+    if (rows != null && visible.isEmpty()) {
+        if (history.isEmpty()) StatusLine(Glyph.Record, "暂无性能记录")
+        else StatusLine(Glyph.Search, "没有匹配项")
     }
     // Keep each sampled surface bounded, including after loading more history.
     val dated = filters.sort == HistorySort.Latest || filters.sort == HistorySort.Oldest
@@ -250,8 +249,8 @@ private fun HistoryFilterPage(
         SectionTitle("日期范围", "YYYY-MM-DD")
         ReportField(draft.from, "开始日期") { draft = draft.copy(from = it.take(10)) }
         ReportField(draft.until, "结束日期") { draft = draft.copy(until = it.take(10)) }
-        SectionTitle("测试时长", "秒")
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionTitle("测试时长")
+        AdaptiveColumns {
             Box(Modifier.weight(1f)) {
                 ReportField(draft.minimum, "最短（秒）") { draft = draft.copy(minimum = it.filter(Char::isDigit).take(10)) }
             }
@@ -260,7 +259,7 @@ private fun HistoryFilterPage(
             }
         }
         if (!draft.isValid) StatusLine(Glyph.Info, "检查日期格式及区间起止", error = true)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        AdaptiveColumns {
             ReportTextButton("重置", Modifier.weight(1f)) { draft = HistoryFilters() }
             ReportTextButton("应用筛选", Modifier.weight(1f), enabled = draft.isValid, emphasized = true) { save(draft) }
         }

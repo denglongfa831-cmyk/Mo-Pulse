@@ -2,6 +2,7 @@ package com.moqiu.monex.pulse.ui
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -114,7 +115,7 @@ internal fun AdbPanel() {
                     enabled = !allowed, emphasis = GlassEmphasis.Regular, sampleBackdrop = true,
                     onClick = {
                         when {
-                            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != 0 && !notificationDenied ->
+                            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && !notificationDenied ->
                                 notices.launch(Manifest.permission.POST_NOTIFICATIONS)
                             else -> openSettings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
@@ -123,7 +124,7 @@ internal fun AdbPanel() {
                 ) {
                     Icon(if (allowed) Glyph.Check else Glyph.Bell, Modifier.size(17.dp), palette.link)
                     Spacer(Modifier.width(7.dp))
-                    Txt(if (allowed) "通知权限已允许" else "允许通知权限", Type.Label,
+                    Txt(if (allowed) "已允许通知" else "允许通知", Type.Label,
                         color = if (allowed) palette.muted else palette.ink)
                 }
                 Action("打开开发者选项", Modifier.fillMaxWidth(), prominent = true, enabled = allowed && !starting) {
@@ -134,10 +135,7 @@ internal fun AdbPanel() {
                         else -> network.launch("android.permission.ACCESS_LOCAL_NETWORK")
                     }
                 }
-                Column(Modifier.padding(horizontal = 4.dp)) {
-                    Caption(hint.ifEmpty { "请连接 Wi-Fi，并开启无线调试" })
-                    if (hint.isEmpty()) Caption("在通知栏输入六位配对码")
-                }
+                Caption(hint.ifEmpty { "连接 Wi-Fi，开启无线调试后在通知栏输入六位配对码。" })
             }
         }
         Action("Shizuku 授权（$shizukuState）", Modifier.fillMaxWidth()) {

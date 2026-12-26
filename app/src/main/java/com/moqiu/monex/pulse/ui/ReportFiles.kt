@@ -50,8 +50,7 @@ internal fun ExportDataDialog(ids: List<String>, close: () -> Unit) {
                 usePlatformDefaultWidth = false),
         ) {
             Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
-                StatusLine(Glyph.Export, if (many) "ZIP · ${ids.size} 条记录" else "CSV · UTF-8",
-                    if (many) "每条记录独立保存为 CSV。" else "含原始样本与采样时间。")
+                StatusLine(Glyph.Export, if (many) "ZIP · ${ids.size} 个 CSV 文件" else "UTF-8 · 含采样时间")
                 DisplayDivider(Modifier.padding(horizontal = 13.dp))
                 ReportRowAction("选择文件位置", Glyph.Folder, enabled = !busy) {
                     busy = true

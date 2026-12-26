@@ -24,46 +24,25 @@ internal fun DisplaySchemesPage(
     val targets = draft.targets(display, original)
     val base = original.size.value
 
-    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Txt("已保存 ${items.size} 个", Type.Section)
-            Caption("新方案沿用当前选择")
-        }
-        Action("新建方案", prominent = true) { editor = "new" }
-    }
-    if (message != null || safety.notice != null || safety.recoveryRequired) {
-        DisplayCard {
-            Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                message?.let { GlassNotice(it) }
-                safety.notice?.let { GlassNotice(it) }
-                if (safety.recoveryRequired) {
-                    Action("重新检查并恢复", onClick = controls::recover)
-                }
-            }
-        }
-    }
-    if (items.isEmpty()) DisplayCard {
-        Box(Modifier.padding(Rhythm.inset)) { StatusLine(Glyph.Layers, "尚无显示方案", "保存常用的分辨率和 DPI，方便下次切换。") }
-    }
+    Action("新建方案", Modifier.fillMaxWidth(), prominent = true) { editor = "new" }
+    message?.let { GlassNotice(it) }
+    safety.notice?.let { GlassNotice(it) }
+    if (safety.recoveryRequired) Action("重新检查并恢复", onClick = controls::recover)
+    if (items.isEmpty()) StatusLine(Glyph.Layers, "暂无显示方案")
+    else if (!safety.capability.canChangeSize) Caption(safety.capability.reason)
     items.forEach { scheme ->
         val effectiveDpi = if (scheme.autoDpi) matchingDensity(original, scheme.size) else scheme.dpi
         val change = pendingDisplayChange(display, scheme.size, effectiveDpi)
         val available = effectiveDpi?.validDensity() == true
-        DisplayCard {
-            Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                SectionTitle(scheme.name, if (available && change.isEmpty) "当前生效" else null)
-                val details = buildList {
-                    add(scheme.size.toString())
-                    add(if (scheme.autoDpi) "自动 DPI" else "${scheme.dpi} DPI")
-                }
-                Txt(details.joinToString(" · "), Type.Body, color = palette.link)
-                if (effectiveDpi?.validDensity() != true) Caption("当前无法为此方案计算有效的 DPI。")
-                if (!safety.capability.canChangeSize) Caption(safety.capability.reason)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Action("应用", enabled = available && !change.isEmpty && safety.canApplyDisplay()) { applying = scheme.id }
-                    Action("编辑") { editor = scheme.id }
-                    ReportTextButton("删除", dangerous = true) { removing = scheme.id }
-                }
+        Panel {
+            SectionTitle(scheme.name, if (available && change.isEmpty) "当前生效" else null)
+            val details = if (scheme.autoDpi) "${scheme.size} · 自动 DPI" else displayParameters(scheme.size, scheme.dpi)
+            Txt(details, color = palette.link)
+            if (!available) Caption("无法计算有效的 DPI")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Action("应用", enabled = available && !change.isEmpty && safety.canApplyDisplay()) { applying = scheme.id }
+                Action("编辑") { editor = scheme.id }
+                ReportTextButton("删除", dangerous = true) { removing = scheme.id }
             }
         }
     }
@@ -80,16 +59,19 @@ internal fun DisplaySchemesPage(
             var locked by rememberSaveable { mutableStateOf(base != null && seedSize != null && !aspectChanged(base, seedSize)) }
             var density by rememberSaveable { mutableStateOf(seedDpi?.toString().orEmpty()) }
             var auto by rememberSaveable { mutableStateOf(scheme?.autoDpi ?: draft.autoDpi) }
-            DisplaySectionTitle("方案名称")
             SchemeName(name) { name = it }
             ResolutionFields(width, height, base, locked, { width = it }, { height = it }) { locked = it }
-            DisplayToggleRow("DPI 自动匹配", auto, original.density.value != null && base != null || auto) { auto = !auto }
+            DisplayToggleRow("自动匹配 DPI", auto, original.density.value != null && base != null || auto) { auto = !auto }
             val size = inputSize(width, height)
             val dpi = if (auto) matchingDensity(original, size) else density.toIntOrNull()
             if (auto) InfoRow("计算结果", dpi?.let { "$it DPI" } ?: "不可用")
             else NumberInput("目标 DPI", "DPI", density, { density = it }, Modifier.fillMaxWidth())
             val valid = name.isNotBlank() && size != null && dpi?.validDensity() == true
-            if (!valid) Caption("填写名称、有效尺寸和 DPI 后即可保存。")
+            when {
+                size == null -> Caption("宽高需在 200～16384 px 范围内。")
+                dpi?.validDensity() != true -> Caption(if (auto) "无法自动匹配 DPI" else "请输入 ${allowedDensity.first}～${allowedDensity.last} DPI。")
+                name.isNotEmpty() && name.isBlank() -> Caption("名称不能全为空格")
+            }
             Action("保存方案", Modifier.fillMaxWidth(), prominent = true, enabled = valid) {
                 val saved = manager.save(DisplayScheme(scheme?.id ?: UUID.randomUUID().toString(), name.trim(),
                     checkNotNull(size), checkNotNull(dpi), auto))

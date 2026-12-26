@@ -112,8 +112,7 @@ internal fun ReportImagePage(reports: List<CaptureReport>, baseline: Int = 0, cl
                 Image(remember(visible) { visible.asImageBitmap() }, contentDescription = "性能报告长图预览",
                     modifier = Modifier.fillMaxWidth().aspectRatio(visible.width.toFloat() / visible.height))
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AdaptiveColumns(minCell = 122.dp) {
                 ReportTextButton("保存到相册", Modifier.weight(1f), enabled = !busy, emphasized = true) {
                     busy = true
                     scope.launch {

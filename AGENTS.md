@@ -57,3 +57,10 @@
 6. 第六阶段为 MoPulse 品牌视觉与全局 UI 布局重构，沿用现有包名、图标和业务服务。
 
 按交付要求执行验证。ADB 源码交付仅进行非 APK 检查，不构建安装包。验收涵盖启动、导航、主题、不同尺寸/方向、真实设备信息、权限、渲染、动画、明确空状态及开源说明。每次汇报列出完成项、实际复用、测试结果、未解决问题、真机待验证项与交付路径。只报告亲自核验的结果。交付后停在当前阶段，等用户明确验收才继续。未经用户明确许可不得公开发布仓库、Release 或 APK。
+
+## 正式签名（自 2.1.8 起）
+
+- 2.1.7 私钥已丢失。2.1.8 经作者授权更换一次签名。后续所有版本必须沿用同一把 PKCS#12 密钥，别名 `mopulse`，证书有效至 2106-12-27。证书 SHA-256 为 `62b7df24237b3e451aaafb3665c474a4abbf969ff9124e6bded14bcb2cb8bc94`。
+- 只在受信任的 main 上构建。GitHub Actions 从仓库 Secrets 读取 `MOPULSE_KEYSTORE_BASE64`（密钥库的单行 Base64）与 `MOPULSE_STORE_PASSWORD`。禁止将密钥、密码、编码副本写入仓库、构建日志或 Actions 产物。离线备份由作者分开保管。
+- 运行 `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease` 后，用 `tools/sign-release.sh <仓库外的密钥库路径> <仓库外的密码文件路径>` 签名。只交付 `app/build/signed/` 中通过核验的 ARM64 包。发布前再核对包名、版本号、递增的 versionCode、签名指纹和 16 KB 对齐。
+- 缺少 Secrets 时仅可用作者保管的上述原密钥备份。若无原密钥或证书不符，停止签名与 APK 发布并告知作者。禁止生成替代密钥、修改固定指纹、使用 debug 或默认 acceptance 签名发布。保留上一个可用 APK 和链接。

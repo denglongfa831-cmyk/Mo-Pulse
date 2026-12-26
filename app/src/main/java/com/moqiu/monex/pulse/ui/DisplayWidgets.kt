@@ -162,7 +162,7 @@ internal fun DisplayRestoreMenu(canRestore: (DisplayRestore) -> Boolean, onResto
             val enabled = canRestore(item)
             GlasmioListRow(
                 title = item.label, showDisclosure = false, showTopSeparator = index > 0,
-                detail = if (enabled) "预览" else "不可用",
+                detail = if (enabled) null else "不可用",
                 onClick = if (enabled) ({ close(); onRestore(item) }) else null,
             )
         }

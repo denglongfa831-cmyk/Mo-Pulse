@@ -37,8 +37,9 @@ internal fun MonitorPage(
             Shortcut(Glyph.Layers, "悬浮监视窗", onWindows),
             Shortcut(Glyph.Settings, "快捷控制") { MonitorRuntime.openQuick(context) },
         ))
+        DisplayDivider(Modifier.padding(horizontal = Rhythm.inset))
         val smart by remember { SmartPreferences.get(context).state }.collectAsState()
-        PreferenceRow(Glyph.Bolt, "智能记录", if (smart.enabled) "已选 ${smart.packages.size} 个" else "关闭",
+        PreferenceRow(Glyph.Bolt, "智能记录", if (smart.enabled) "已选 ${smart.packages.size} 个" else "关闭", separator = false,
             onClick = onSmart)
     }
 }
@@ -52,10 +53,9 @@ private fun LiveMonitorSummary(actualHz: Float?) {
     val numbers = MonitorRuntime.state.pageState(numbers = true)
     val active = state.running || state.initializing
     Panel {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.weight(1f)) {
-                Txt(when { state.initializing -> "正在启动"; state.running -> "监测中"; else -> "监测已停止" }, Type.Section)
+        LabelRow {
+            Column(Modifier.padding(end = Rhythm.gap)) {
+                Txt(when { state.initializing -> "正在启动"; state.running -> "监测中"; else -> "已停止" }, Type.Section)
                 val display = (displayedNumber(actualHz) ?: numbers.field { it.refreshHz })?.toDouble().number(2)?.trimEnd('0')?.trimEnd('.')
                 val elapsed = elapsedLabel(numbers.field { it.seconds }).takeIf { state.running }
                 val status = listOfNotNull(elapsed, display?.let { "屏幕 $it Hz" })
@@ -65,16 +65,18 @@ private fun LiveMonitorSummary(actualHz: Float?) {
                 if (active) MonitorRuntime.requestStop(context) else start(false)
             }
         }
-        DisplayDivider()
-        LiveNumbers(numbers)
+        if (active) {
+            DisplayDivider()
+            LiveNumbers(numbers)
+        }
         if (state.running) {
             DisplayDivider()
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AdaptiveColumns(columns = 3, minCell = 76.dp) {
                 MonitorMetric("平均 FPS", numbers, Modifier.weight(1f)) { it.frames.stats.avgFps }
                 MonitorMetric("1% Low", numbers, Modifier.weight(1f)) { it.frames.stats.lowFps }
                 MonitorMetric("电池温度", numbers, Modifier.weight(1f), " ℃") { it.power.temperatureC }
             }
-        } else if (!active) Caption("开始监测后切换到目标应用，即可查看实时数据。")
+        }
     }
     state.message?.let { GlassNotice(it) }
     if (state.running) {
@@ -93,22 +95,18 @@ internal fun MonitoringAccessRequired(mode: WorkMode, onPermission: () -> Unit) 
     val context = LocalContext.current
     val prefs = remember { OverlayPreferences.get(context) }
     val profiles by prefs.state.collectAsState()
-    DisplayCard {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            StatusLine(Glyph.Shield, "性能监测需要 Root 或 ADB", if (mode == WorkMode.Normal) "当前为普通只读模式。" else "请重新验证授权。")
-            Action("权限管理", Modifier.fillMaxWidth(), prominent = true, onClick = onPermission)
-            if (mode != WorkMode.Normal && profiles.values.any { it.options.locked }) {
-                Action("解锁悬浮监视窗", Modifier.fillMaxWidth(), onClick = prefs::unlockAll)
-            }
+    Panel {
+        StatusLine(Glyph.Shield, "性能监测需要 Root 或 ADB", if (mode == WorkMode.Normal) "当前为普通只读模式。" else "请重新验证授权。")
+        Action("权限管理", Modifier.fillMaxWidth(), prominent = true, onClick = onPermission)
+        if (mode != WorkMode.Normal && profiles.values.any { it.options.locked }) {
+            Action("解锁悬浮监视窗", Modifier.fillMaxWidth(), onClick = prefs::unlockAll)
         }
     }
 }
 
 @Composable
 internal fun LiveNumbers(state: State<MonitorState>) {
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.Bottom,
-        maxItemsInEachRow = if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.35f) 1 else 2) {
+    AdaptiveColumns(minCell = 120.dp, alignment = Alignment.Bottom) {
         Column(Modifier.weight(1.15f)) {
             Caption("实时帧率")
             FpsValue(state)
@@ -158,7 +156,7 @@ internal fun MonitorDetails(currentHz: Float?) {
         DisplayDivider()
         Reading(numbers, "卡顿", " 次") { it.frames.stats.stutters?.toString() }
         DisplayDivider()
-        Reading(numbers, "实际屏幕刷新率", " Hz") { (hz ?: it.refreshHz)?.toDouble().number(1) }
+        Reading(numbers, "屏幕刷新率", " Hz") { (hz ?: it.refreshHz)?.toDouble().number(1) }
     }
     Module("电池与功率") {
         Reading(numbers, "电池状态") { it.power.direction.label }
@@ -184,23 +182,25 @@ private fun Reading(state: State<MonitorState>, label: String, unit: String = ""
 internal fun QuickCapturePanel() {
     val context = LocalContext.current
     val state by remember { CaptureRecorder.state.map { it.copy(samples = 0) }.distinctUntilChanged() }
-        .whilePageLive(CaptureRecorder.state.value.copy(samples = 0))
+        .whilePageLive(remember { CaptureRecorder.state.value.copy(samples = 0) })
     val service = monitorStatus()
     val start = rememberMonitorStart()
-    Panel {
-        InstrumentHeader(Glyph.Record, when { state.active && state.smart -> "智能记录中"; state.active -> "正在记录"; else -> "新建性能记录" }, false)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Txt(if (state.active) elapsedLabel(state.seconds) else "等待开始", if (state.active) Type.Metric else Type.Body,
-                    color = if (state.active) Color(0xffc83d54) else palette.ink)
-                if (state.active) Caption(state.label ?: state.target ?: "切换到要记录的应用")
-                (state.message ?: service.message)?.let { Caption(it) }
-            }
-            ReportTextButton(if (state.active) "停止性能记录" else "开始性能记录", emphasized = !state.active, enabled = !service.initializing) {
-                if (state.active) MonitorRuntime.stopRecording(context) else start(true)
-            }
+    val message = state.message ?: service.message
+    if (!state.active) {
+        ReportTextButton("开始性能记录", Modifier.fillMaxWidth(), emphasized = true, enabled = !service.initializing) {
+            start(true)
         }
+        message?.let { Caption(it) }
+        return
+    }
+    Panel {
+        InstrumentHeader(Glyph.Record, if (state.smart) "智能记录中" else "正在记录", false)
+        LabelRow {
+            Txt(elapsedLabel(state.seconds), Type.Metric, color = if (palette.dark) dangerColor() else Color(0xffc83d54))
+            ReportTextButton("停止记录", enabled = !service.initializing) { MonitorRuntime.stopRecording(context) }
+        }
+        Caption(state.label ?: state.target ?: "切换到要记录的应用")
+        message?.let { Caption(it) }
     }
 }
 
@@ -210,7 +210,7 @@ internal data class ServiceStatus(val running: Boolean, val initializing: Boolea
 internal fun monitorStatus(): ServiceStatus {
     fun status(state: MonitorState) = ServiceStatus(state.running, state.initializing, state.message)
     val changes = remember { MonitorRuntime.state.map(::status).distinctUntilChanged() }
-    return changes.whilePageLive(status(MonitorRuntime.state.value)).value
+    return changes.whilePageLive(remember { status(MonitorRuntime.state.value) }).value
 }
 
 // Stop only these UI collectors. The services and their sample streams stay live.

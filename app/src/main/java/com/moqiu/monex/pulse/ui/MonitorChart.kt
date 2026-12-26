@@ -124,7 +124,6 @@ private fun LivePlot(metric: ChartMetric, span: Int, compact: Boolean) {
             metric.unit, 34, true)
     }
     PerformancePlot(points, metric, endpoint - span, endpoint, live = true, compact = compact)
-    if (!compact || points.isNotEmpty()) ChartLegend(metric)
 }
 
 @Composable
@@ -143,7 +142,7 @@ private fun PerformancePlot(
     val values = page.filter { it.seconds in start..end && it.value != null }
     val hasData = values.isNotEmpty()
     if (!hasData) {
-        StatusLine(Glyph.Pulse, "当前区间暂无有效样本", if (compact) "启动监测后可切换帧率与功耗查看。" else "请确认监测已启动，或选择更长的时间范围。")
+        StatusLine(Glyph.Pulse, "当前区间暂无样本")
         return
     }
     val colors = palette
@@ -212,7 +211,7 @@ private fun PerformancePlot(
             drawText(result, topLeft = Offset(offset, floorY + 6.dp.toPx()))
         }
     }
-
+    ChartLegend(metric)
 }
 
 private fun axisStep(max: Double): Double {

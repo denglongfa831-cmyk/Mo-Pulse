@@ -537,7 +537,8 @@ private fun Welcome(optical: Boolean, onStart: (WorkMode) -> Unit) {
             ) {
                 GlassSurface(Modifier.fillMaxWidth(), shape = LargeShape, sampleBackdrop = optical) {
                     Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FlowRow(itemVerticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(Rhythm.gap)) {
                             BrandMark()
                             Column {
                                 Txt("MoPulse", Type.Display, Modifier.semantics { heading() })
@@ -546,7 +547,6 @@ private fun Welcome(optical: Boolean, onStart: (WorkMode) -> Unit) {
                         }
                         DisplayDivider()
                         Txt("掌控显示，洞察性能。", Type.Section)
-                        Caption("可随时在权限管理中切换模式。")
                     }
                 }
                 SectionTitle("选择工作模式")

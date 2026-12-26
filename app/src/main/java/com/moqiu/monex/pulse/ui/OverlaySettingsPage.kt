@@ -75,7 +75,7 @@ internal fun OverlayCenter(onEdit: (HudPreset) -> Unit) {
         if (!Settings.canDrawOverlays(context)) {
             awaitingReturn = false
             pending = null
-            feedback = "系统尚未授权，需要时可重新打开设置。"
+            feedback = "未获悬浮窗权限"
         }
     }
 
@@ -86,47 +86,42 @@ internal fun OverlayCenter(onEdit: (HudPreset) -> Unit) {
             if (pending == null && profiles.values.any(HudProfile::visible)) start(false)
             pending = null
             awaitingReturn = false
-            feedback = "系统悬浮窗权限已授予"
+            feedback = "悬浮窗权限已授予"
         }
     }
     LaunchedEffect(activePage) { if (activePage) MonitorRuntime.refreshOverlayPermission(context) }
 
     val selected = profiles.values.count(HudProfile::visible)
     val enabled = profiles.values.count { it.enabled }
-    DisplayCard {
-        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            SectionTitle("窗口状态", "$enabled 个启用")
-            InstrumentValue(windows.mounted.size.toString(), "个运行", 36, true)
-            DisplayDivider()
-            InfoRow("系统悬浮窗权限", if (windows.allowed) "已授权" else "未授权")
-            InfoRow("采集服务", when {
-                state.running && hiddenByTile -> "运行中 · 磁贴隐藏了窗口"
-                state.running && windows.suppressed -> "运行中 · 显示保护暂时隐藏窗口"
-                state.running -> "运行中"
-                state.initializing -> "正在启动"
-                else -> "已停止"
-            })
-            feedback?.let { Caption(it) }
-            state.message?.let { GlassNotice(it) }
-            if (windows.allowed && state.running && !windows.suppressed && !hiddenByTile && selected > windows.mounted.size) {
-                Caption("有悬浮监视窗尚未挂载。若持续无显示，请检查系统后台限制。")
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                if (!windows.allowed) Action("去授权", prominent = true) { checkPermission(null) }
-                if (windows.allowed && selected > 0 && (!state.running || hiddenByTile)) {
-                    Action("恢复已启用窗口", enabled = !state.initializing, prominent = true) {
-                        MonitorRuntime.hideWindowsFromTile(false)
-                        start(false)
-                    }
-                }
-                if (profiles.values.any { it.options.locked }) Action("解锁全部") { prefs.unlockAll() }
-                Action("后台设置") {
-                    val app = Uri.parse("package:${context.packageName}")
-                    runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app)) }
-                        .onFailure { feedback = "系统未提供应用后台设置入口" }
+    Panel {
+        SectionTitle("窗口状态", "已启用 $enabled · 运行中 ${windows.mounted.size}")
+        InfoRow("悬浮窗权限", if (windows.allowed) "已授权" else "未授权")
+        InfoRow("采集服务", when {
+            state.running && hiddenByTile -> "运行中 · 磁贴隐藏了窗口"
+            state.running && windows.suppressed -> "运行中 · 显示保护暂时隐藏窗口"
+            state.running -> "运行中"
+            state.initializing -> "正在启动"
+            else -> "已停止"
+        })
+        feedback?.let { Caption(it) }
+        state.message?.let { GlassNotice(it) }
+        if (windows.allowed && state.running && !windows.suppressed && !hiddenByTile && selected > windows.mounted.size) {
+            Caption("部分窗口未显示，请检查后台限制。")
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (!windows.allowed) Action("去授权", prominent = true) { checkPermission(null) }
+            if (windows.allowed && selected > 0 && (!state.running || hiddenByTile)) {
+                Action("恢复已启用窗口", enabled = !state.initializing, prominent = true) {
+                    MonitorRuntime.hideWindowsFromTile(false)
+                    start(false)
                 }
             }
-            Caption("系统回收服务时，重新打开应用可恢复已启用的窗口；后台限制可在应用设置查看。")
+            if (profiles.values.any { it.options.locked }) Action("解锁全部") { prefs.unlockAll() }
+            Action("后台设置") {
+                val app = Uri.parse("package:${context.packageName}")
+                runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app)) }
+                    .onFailure { feedback = "系统未提供应用后台设置入口" }
+            }
         }
     }
 
@@ -152,7 +147,7 @@ internal fun OverlayCenter(onEdit: (HudPreset) -> Unit) {
                     Column(Modifier.weight(1f).heightIn(min = Rhythm.tap).clickable { onEdit(id) },
                         verticalArrangement = Arrangement.Center) {
                         Txt(id.title, Type.Section)
-                        Caption(if (profile.enabled) "$status · ${profile.options.visible.size} 项" else id.detail)
+                        if (profile.enabled) Caption("$status · ${profile.options.visible.size} 项")
                     }
                     ReportIconButton(Glyph.Edit, "设置${id.title}") { onEdit(id) }
                     GlassToggle(profile.enabled, "启用${id.title}", onChange = {
@@ -175,8 +170,8 @@ internal fun OverlayCenter(onEdit: (HudPreset) -> Unit) {
         explanation = false
         pending = null
     }) { _ ->
-        StatusLine(Glyph.Layers, "允许游戏内显示读数", "在系统设置中为 MoPulse 开启悬浮窗权限，返回后自动复查。")
-        Action("前往系统授权", Modifier.fillMaxWidth(), prominent = true) {
+        StatusLine(Glyph.Layers, "悬浮窗权限", "允许 MoPulse 在其他应用上显示监测数据。")
+        Action("前往设置", Modifier.fillMaxWidth(), prominent = true) {
             val app = Uri.parse("package:${context.packageName}")
             awaitingReturn = true
             val launched = runCatching { settingsResult.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, app)) }
@@ -206,10 +201,6 @@ internal fun OverlaySettingsPage(id: HudPreset) {
     var editLandscape by rememberSaveable(id) { mutableStateOf(false) }
     SectionTitle(id.title, if (profiles.getValue(id).enabled) "已启用" else "未启用")
     HudPreview(id, options, miniatureLandscape = editLandscape)
-    if (isMini) {
-        val pos = options.miniPosition(editLandscape)
-        Caption("${if (editLandscape) "横屏" else "竖屏"} · ${pos.anchor.label} · 水平 ${pos.x} dp · 顶部 ${pos.y} dp")
-    } else Caption("实时预览 · ${options.layout.label} · ${options.visible.size} 项 · ${options.size}%")
     val sections = if (isMini) listOf("指标", "外观", "位置") else listOf("指标", "外观", "曲线", "操作")
     DisplaySegmentedTrack(sections, page.coerceIn(sections.indices), true) { page = it }
     DisplayCard {
@@ -222,7 +213,7 @@ internal fun OverlaySettingsPage(id: HudPreset) {
                         DisplayToggleRow("显示单位", options.units) { alter { it.copy(units = !it.units) } }
                         DisplayDivider()
                     }
-                    SectionTitle("显示顺序", "长按手柄排序")
+                    SectionTitle("显示顺序")
                     options.order.forEachIndexed { index, metric ->
                         key(metric) {
                             if (index != 0) DisplayDivider()
@@ -277,9 +268,7 @@ internal fun OverlaySettingsPage(id: HudPreset) {
                     OverlayStepper("水平偏移", position.x, -72..72, 2, " dp") { n -> move { it.copy(x = n) } }
                     OverlayStepper("距安全区顶部", position.y, 0..44, 1, " dp") { n -> move { it.copy(y = n) } }
                     DisplayDivider()
-                    DisplayToggleRow("锁定位置", options.locked) { alter { it.copy(locked = !it.locked, passThrough = false) } }
-                    DisplayToggleRow("触摸穿透", options.passThrough, enabled = options.locked) { alter { it.copy(passThrough = !it.passThrough) } }
-                    Caption("可从悬浮监视窗或通知快捷面板解锁、关闭。")
+                    OverlayTouchControls(options, ::alter)
                 } else {
                     DisplaySectionTitle("显示曲线")
                     for (chart in HudChart.entries) {
@@ -297,11 +286,7 @@ internal fun OverlaySettingsPage(id: HudPreset) {
                 else -> {
                     DisplaySectionTitle("移动与触控")
                     DisplayToggleRow("边缘吸附", options.snap) { alter { it.copy(snap = !it.snap) } }
-                    DisplayToggleRow("锁定位置", options.locked) { alter { it.copy(locked = !it.locked, passThrough = false) } }
-                    DisplayToggleRow("触摸穿透", options.passThrough, enabled = options.locked) {
-                        alter { it.copy(passThrough = !it.passThrough) }
-                    }
-                    Caption("锁定后可穿透。可在通知栏或悬浮监视窗页解锁。")
+                    OverlayTouchControls(options, ::alter)
                     DisplayDivider()
                     if (id != HudPreset.Recorder) DisplayToggleRow("添加记录按钮", options.recordControl) {
                         alter { it.copy(recordControl = !it.recordControl) }
@@ -315,7 +300,7 @@ internal fun OverlaySettingsPage(id: HudPreset) {
             }
         }
     }
-    Action("恢复此悬浮监视窗默认设置", Modifier.fillMaxWidth()) { reset = true }
+    Action("恢复默认设置", Modifier.fillMaxWidth()) { reset = true }
 
     colorField?.let { field ->
         val old = when (field) {
@@ -352,9 +337,9 @@ internal fun OverlaySettingsPage(id: HudPreset) {
             }
         }
     }
-    if (reset) DisplayModal("恢复此悬浮监视窗", onDismiss = { reset = false }) { close ->
+    if (reset) DisplayModal("恢复默认设置？", onDismiss = { reset = false }) { close ->
         Caption("恢复当前预设的指标、外观、触控及横竖屏位置。")
-        Action("恢复默认配置", Modifier.fillMaxWidth(), prominent = true) { alter { id.defaults() }; close() }
+        Action("确认恢复", Modifier.fillMaxWidth(), prominent = true) { alter { id.defaults() }; close() }
     }
 }
 
@@ -433,13 +418,22 @@ private fun OverlayMetricRow(metric: OverlayMetric, index: Int, options: Overlay
 }
 
 @Composable
+private fun OverlayTouchControls(options: OverlayOptions, alter: ((OverlayOptions) -> OverlayOptions) -> Unit) {
+    DisplayToggleRow("锁定位置", options.locked) { alter { it.copy(locked = !it.locked, passThrough = false) } }
+    DisplayToggleRow("触摸穿透", options.passThrough, enabled = options.locked) {
+        alter { it.copy(passThrough = !it.passThrough) }
+    }
+    if (options.locked) Caption("可在通知栏或悬浮监视窗页解锁。")
+}
+
+@Composable
 private fun OverlayStepper(label: String, value: Int, range: IntRange, step: Int, unit: String, update: (Int) -> Unit) {
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {
         Txt(label, Type.Body, Modifier.padding(top = 7.dp, bottom = 7.dp, end = 6.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             OverlayStepButton("−", "减小$label", value > range.first) { update((value - step).coerceIn(range)) }
-            Txt("$value$unit", Type.Label)
+            Txt("$value$unit", Type.Label, Modifier.widthIn(min = 56.dp), align = androidx.compose.ui.text.style.TextAlign.Center)
             OverlayStepButton("+", "增大$label", value < range.last) { update((value + step).coerceIn(range)) }
         }
     }

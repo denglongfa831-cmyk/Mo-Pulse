@@ -72,7 +72,7 @@ internal fun RecordDetailPage(id: String, onDeleted: () -> Unit, onCompare: (Str
     }
     DisplayCard {
         Column(Modifier.padding(Rhythm.inset), verticalArrangement = Arrangement.spacedBy(Rhythm.gap)) {
-            SectionTitle(if (capture.interrupted) "记录中断" else "总记录时长", elapsedLabel(item.durationMs / 1000))
+            SectionTitle(if (capture.interrupted) "记录中断" else "记录时长", elapsedLabel(item.durationMs / 1000))
             if (result.bands.isNotEmpty()) {
                 val interference = result.bands.filter { it.state == SamplingState.Interference }.sumOf { it.to - it.from }
                 val uncertain = result.bands.filter { it.state == SamplingState.Uncertain }.sumOf { it.to - it.from }
@@ -84,9 +84,7 @@ internal fun RecordDetailPage(id: String, onDeleted: () -> Unit, onCompare: (Str
                 DisplayToggleRow(if (result.isolated) "原始帧率曲线" else "原始统计", raw) { raw = !raw }
             }
             DisplayDivider()
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                maxItemsInEachRow = if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.5f) 1 else 2) {
+            AdaptiveColumns(minCell = 120.dp) {
                 summary.take(2).forEach { ReportCoreMetric(it, Modifier.weight(1f)) }
             }
             DisplayDivider()

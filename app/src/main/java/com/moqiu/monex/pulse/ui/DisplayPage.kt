@@ -44,61 +44,48 @@ internal fun DisplayPage(
     val ready = !targets.change.isEmpty && targets.issue == null && safety.canApplyDisplay() && !rateState.writing
 
     RefreshRateCard(display, rateState, rateAuthorized, safety.busy || safety.recoveryRequired, selectRate)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SectionTitle("分辨率与 DPI", if (safety.capability.canChangeSize) null else "只读预览")
-        Panel {
-            val changed = !targets.change.isEmpty
-            val currentSize = display.naturalLogicalSize?.toString() ?: "不可用"
-            val currentDpi = display.logicalDpi.text { "$it DPI" }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                InfoRow("当前生效", "$currentSize · $currentDpi")
-                if (changed) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Txt("待应用", Type.Label, Modifier.weight(1f), palette.link)
-                        Txt("${targets.size ?: "不可用"} · ${targets.dpi ?: "不可用"} DPI", Type.Label,
-                            Modifier.weight(1.12f), palette.link, align = androidx.compose.ui.text.style.TextAlign.End)
-                    }
+    Module("分辨率与 DPI", if (safety.capability.canChangeSize) null else "只读") {
+        val changed = !targets.change.isEmpty
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            InfoRow("当前生效", displayParameters(display.naturalLogicalSize, display.logicalDpi.value))
+            if (display.naturalLogicalSize == null) Caption(display.logicalSize.reason)
+            if (display.logicalDpi.value == null) Caption(display.logicalDpi.reason)
+        }
+        DisplayDivider()
+        val selected = if (draft.custom == null) draft.preset ?: presets.firstOrNull {
+            base != null && it.size(base) == display.naturalLogicalSize
+        } else null
+        SectionTitle("分辨率")
+        DisplaySegmentedTrack(presets.map(SizePreset::label), presets.indexOf(selected).takeIf { it >= 0 },
+            enabled = base != null, directDrag = true) {
+            draft.preset = presets[it]
+            draft.custom = null
+        }
+        if (base == null) Caption(original.size.reason)
+        DisplayGroupRow("自定义分辨率", Glyph.Edit, highlight = draft.custom != null) { sheet = "size" }
+        DisplayDivider()
+        DisplayToggleRow("自动匹配 DPI", draft.autoDpi, targets.matchedDpi != null || draft.autoDpi) {
+            draft.autoDpi = !draft.autoDpi
+        }
+        if (!draft.autoDpi) {
+            DisplayGroupRow("手动输入 DPI", Glyph.Edit) { sheet = "dpi" }
+            if (range != null && targets.dpi != null) {
+                DisplayDensitySlider(targets.dpi, range, enabled = true) { draft.manualDpi = it }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Caption(range.first.toString())
+                    Caption(range.last.toString())
                 }
+                if (targets.dpi !in range) Caption("超出滑杆范围，以输入值为准。")
             }
-            DisplayDivider()
-            val selected = if (draft.custom == null) draft.preset ?: presets.firstOrNull {
-                base != null && it.size(base) == display.naturalLogicalSize
-            } else null
-            SectionTitle("分辨率", if (draft.custom != null) "自定义" else selected?.label)
-            DisplaySegmentedTrack(presets.map(SizePreset::label), presets.indexOf(selected).takeIf { it >= 0 },
-                enabled = base != null, directDrag = true) {
-                draft.preset = presets[it]
-                draft.custom = null
-            }
-            if (base == null) Caption(original.size.reason)
-            DisplayGroupRow("自定义分辨率", Glyph.Edit, targets.size?.toString()) { sheet = "size" }
-            DisplayDivider()
-            DisplayToggleRow("自动匹配 DPI", draft.autoDpi, targets.matchedDpi != null || draft.autoDpi) {
-                draft.autoDpi = !draft.autoDpi
-            }
-            if (draft.autoDpi) InfoRow("匹配结果", targets.matchedDpi?.let { "$it DPI" } ?: "不可用")
-            else {
-                DisplayGroupRow("手动 DPI", Glyph.Edit, targets.dpi?.let { "$it DPI" }) { sheet = "dpi" }
-                if (range != null && targets.dpi != null) {
-                    DisplayDensitySlider(targets.dpi, range, enabled = true) { draft.manualDpi = it }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Caption(range.first.toString())
-                        Caption(range.last.toString())
-                    }
-                    if (targets.dpi !in range) Caption("输入值超出滑杆范围，以精确输入为准。")
-                }
-            }
-            DisplayDivider()
-            when {
-                targets.issue != null -> StatusLine(Glyph.Info, targets.issue, error = true)
-                changed -> Caption("应用前将预览修改，未确认会自动回退。")
-                else -> Caption("所选参数与当前值一致")
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Action("撤销选择", Modifier.weight(1f), enabled = draft.preset != null || draft.custom != null ||
-                    draft.autoDpi || draft.manualDpi != null) { draft.reset(DisplayRestore.All) }
-                Action("应用修改", Modifier.weight(1f), enabled = ready, prominent = true) { preview = true }
-            }
+        }
+        DisplayDivider()
+        if (changed) InfoRow("待应用", pendingParameters(targets.change), highlighted = true)
+        if (targets.issue != null) StatusLine(Glyph.Info, targets.issue, error = true)
+        else if (changed) Caption("应用后 15 秒内未确认将自动回退。")
+        AdaptiveColumns {
+            Action("撤销选择", Modifier.weight(1f), enabled = draft.preset != null || draft.custom != null ||
+                draft.autoDpi || draft.manualDpi != null) { draft.reset(DisplayRestore.All) }
+            Action("应用修改", Modifier.weight(1f), enabled = ready, prominent = true) { preview = true }
         }
     }
     safety.notice?.let { GlassNotice(it) }
@@ -113,7 +100,7 @@ internal fun DisplayPage(
         }
         DisplayDivider(Modifier.padding(horizontal = Rhythm.inset))
         DisplayGroupRow("我的显示方案", Glyph.Layers, "$schemeCount 个", highlight = true, onClick = openSchemes)
-        DisplayDivider(Modifier.padding(start = 54.dp, end = 13.dp))
+        DisplayDivider(Modifier.padding(horizontal = Rhythm.inset))
         DisplayGroupRow("面板与原始参数", Glyph.Info, expanded = advanced) { advanced = !advanced }
         AnimatedVisibility(advanced, enter = expandVertically(motion()) + fadeIn(motion()),
             exit = shrinkVertically(motion()) + fadeOut(motion())) {
@@ -168,6 +155,17 @@ internal fun DisplayPage(
     }
 }
 
+private fun PixelSize.compactSize() = "${width}×${height}"
+private fun Int.densityLabel() = "$this\u00A0DPI"
+
+internal fun displayParameters(size: PixelSize?, dpi: Int?) =
+    "${size?.compactSize() ?: "不可用"} · ${dpi?.densityLabel() ?: "DPI 不可用"}"
+
+internal fun pendingParameters(change: DisplayChange) = listOfNotNull(
+    (change.size as? Change.Set)?.value?.compactSize(),
+    (change.dpi as? Change.Set)?.value?.densityLabel(),
+).joinToString(" · ")
+
 @Composable
 internal fun DisplaySectionTitle(text: String, modifier: Modifier = Modifier) {
     Txt(text, Type.Section, modifier.padding(start = 2.dp).semantics { heading() })
@@ -202,11 +200,11 @@ internal fun DisplayChangePreview(
         StatusLine(Glyph.Shield, "15 秒内确认保留", "超时自动恢复修改前的值。")
         if (change.isEmpty) Caption("当前参数已与目标一致。")
         if (preview.size != Change.Unchanged) InfoRow("分辨率", "${display.naturalLogicalSize ?: "不可用"} → ${size ?: "不可用"}")
-        if (preview.dpi != Change.Unchanged) InfoRow("显示密度", "${display.logicalDpi.text()} → ${dpi ?: "不可用"} DPI")
+        if (preview.dpi != Change.Unchanged) InfoRow("显示密度", "${display.logicalDpi.text()} → ${dpi ?: "不可用"}\u00A0DPI")
         val base = original.size.value
         if (size != null && base != null && aspectChanged(base, size)) Caption("比例变化可能改变部分应用的布局。")
         if (size != null && base != null && (size.width > base.width || size.height > base.height)) {
-            Caption("高于原始分辨率的渲染可能增加 GPU 负载和功耗，面板物理像素数保持原值。")
+            Caption("超出原始分辨率可能增加 GPU 负载和功耗，面板像素数不变。")
         }
         if (!valid || !safety.canApplyDisplay()) Caption(safety.capability.reason)
         Action("继续修改", Modifier.fillMaxWidth(), enabled = valid && !change.isEmpty && safety.canApplyDisplay(),
@@ -224,9 +222,7 @@ internal fun ResolutionFields(
     width: String, height: String, base: PixelSize?, locked: Boolean, setWidth: (String) -> Unit,
     setHeight: (String) -> Unit, setLocked: (Boolean) -> Unit,
 ) {
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        maxItemsInEachRow = if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.25f) 1 else 2) {
+    AdaptiveColumns(minCell = 124.dp) {
         NumberInput("宽度", "px", width, { value ->
             setWidth(value)
             if (locked && base != null) setHeight(value.toIntOrNull()?.let { matchingEdge(it, base.width, base.height).toString() }.orEmpty())

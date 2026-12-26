@@ -78,7 +78,7 @@ internal fun SettingsPage(
         Column(Modifier.padding(Rhythm.inset), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             InstrumentHeader(Glyph.Shield, "权限管理")
             Txt(if (preferences.mode == WorkMode.Normal) "普通模式 · 只读" else preferences.mode.label, Type.Title)
-            Caption(if (preferences.mode == WorkMode.Normal) "仅查看基础设备信息" else permission.description(preferences.mode))
+            if (preferences.mode != WorkMode.Normal) Caption(permission.description(preferences.mode))
         }
     }
     SettingsGroup("个性化") {
@@ -100,11 +100,11 @@ internal fun SettingsPage(
         PreferenceRow(Glyph.Layers, "悬浮监视窗设置", separator = false, onClick = onOverlay)
         PreferenceRow(Glyph.Switch, "系统快捷磁贴", onClick = { tiles = true })
     }
-    SettingsGroup("关于") {
+    DisplayCard {
         PreferenceRow(Glyph.Info, "关于 MoPulse", separator = false, onClick = onAbout)
     }
     if (tiles) DisplayModal("系统快捷磁贴", sheet = true, onDismiss = { tiles = false; tileResult = null }) { _ ->
-        StatusLine(Glyph.Switch, "添加至控制中心", "磁贴会同步记录和窗口状态。")
+        StatusLine(Glyph.Switch, "添加至控制中心")
         Action("添加性能记录", Modifier.fillMaxWidth()) {
             add(RecordTileService::class.java, recordTileLabel, R.drawable.ic_tile_record)
         }
@@ -145,7 +145,7 @@ internal fun PermissionPage(mode: WorkMode, state: PermissionState, onMode: (Wor
     androidx.compose.animation.AnimatedContent(mode, label = "工作模式") { current ->
         when (current) {
             WorkMode.Adb -> AdbPanel()
-            WorkMode.Normal -> Panel { StatusLine(Glyph.Device, current.label, "查看基础设备信息") }
+            WorkMode.Normal -> Panel { StatusLine(Glyph.Device, current.label, "仅查看设备信息") }
             WorkMode.Root -> Panel {
                 StatusLine(Glyph.Shield, current.label, state.rootMessage)
                 if (!state.rootVerified) {
@@ -155,7 +155,7 @@ internal fun PermissionPage(mode: WorkMode, state: PermissionState, onMode: (Wor
             }
         }
     }
-    Txt("切换工作模式", Type.Label, Modifier.padding(start = 4.dp), palette.muted)
+    SectionTitle("工作模式")
     DisplayCard {
         WorkMode.entries.forEachIndexed { index, option ->
             val chosen = option == mode
@@ -165,16 +165,10 @@ internal fun PermissionPage(mode: WorkMode, state: PermissionState, onMode: (Wor
                 WorkMode.Adb -> Glyph.Code
                 WorkMode.Normal -> Glyph.Device
             }
-            val detail = when (option) {
-                WorkMode.Root -> "依靠 Root 权限来运行"
-                WorkMode.Adb -> "依靠 ADB 权限来运行"
-                WorkMode.Normal -> "查看基础设备信息"
-            }
             GlasmioListRow(
                 modifier = Modifier.semantics { this.selected = chosen },
                 leading = { Icon(glyph, Modifier.padding(end = 4.dp).size(21.dp), tint) },
                 titleContent = { Txt(option.label, Type.Body, color = if (chosen) tint else palette.ink) },
-                subtitleContent = { Caption(detail) },
                 trailing = {
                     AnimatedVisibility(chosen) { Icon(Glyph.Check, Modifier.size(19.dp), palette.accent) }
                 },
@@ -256,7 +250,7 @@ private fun openProject(context: Context, url: String): Boolean = runCatching {
 internal fun LicensePage(file: String) {
     val context = LocalContext.current
     val license = remember(file, context) { OpenSource.read(context, file) }
-    StatusLine(Glyph.Code, file, "长按可选择和复制原文")
+    StatusLine(Glyph.Code, file)
     SelectionContainer { Txt(license, Type.Detail, Modifier.padding(horizontal = 4.dp)) }
 }
 
@@ -352,7 +346,7 @@ internal fun GlassPage(
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
         Caption("清透")
-        Caption(if (enabled) "拖动实时生效 · $percent%" else "液态玻璃已关闭，开启后生效")
+        Caption(if (enabled) "$percent%" else "已关闭")
         Caption("雾面")
     }
     Action("恢复默认 50%", Modifier.fillMaxWidth()) {

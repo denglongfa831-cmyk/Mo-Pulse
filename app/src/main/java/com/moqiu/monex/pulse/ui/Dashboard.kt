@@ -74,7 +74,7 @@ internal fun Dashboard(
 @Composable
 private fun DisplayReadings(source: StateFlow<DisplaySnapshot>) {
     val display by source.pageState(numbers = true)
-    InstrumentHeader(Glyph.Screen, "当前显示")
+    InstrumentHeader(Glyph.Screen, "显示")
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(22.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         InstrumentValue(display.refreshHz.value?.decimal(), "Hz", 46, true)
@@ -138,8 +138,8 @@ private fun LiveInstruments(open: () -> Unit) {
     val numbers = MonitorRuntime.state.pageState(numbers = true)
     val running = state.running
     Column(Modifier.fillMaxWidth().clickable(onClick = open).padding(Rhythm.inset), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        InstrumentHeader(Glyph.Pulse, if (running) "监测中  ·  " + elapsedLabel(numbers.field { it.seconds }) else "进入性能监测")
-        if (running) LiveNumbers(numbers) else Caption(if (state.initializing) "正在启动" else "查看帧率、功耗与实时曲线")
+        InstrumentHeader(Glyph.Pulse, if (running) "监测中  ·  " + elapsedLabel(numbers.field { it.seconds }) else "性能监测")
+        if (running) LiveNumbers(numbers) else if (state.initializing) Caption("正在启动")
     }
 }
 
@@ -173,17 +173,6 @@ internal fun InstrumentValue(value: String?, unit: String, scale: Int, accent: B
 internal fun IconTile(glyph: Glyph) {
     Box(Modifier.size(40.dp).clip(ControlShape).background(palette.accentFill), contentAlignment = Alignment.Center) {
         Icon(glyph, Modifier.size(20.dp), palette.accent)
-    }
-}
-
-@Composable
-internal fun InfoRow(label: String, value: String, reason: String? = null) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt(label, Type.Body, Modifier.weight(1f))
-            Txt(value, Type.Body, Modifier.weight(1.12f), palette.muted, align = androidx.compose.ui.text.style.TextAlign.End)
-        }
-        reason?.let { Caption(it) }
     }
 }
 
