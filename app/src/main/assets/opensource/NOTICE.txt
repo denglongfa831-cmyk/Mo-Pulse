@@ -230,3 +230,9 @@ LibADB Android	Muntashir Al-Islam 及贡献者	3.1.1	https://github.com/Muntashi
 Conscrypt	Google 及贡献者	2.5.3	https://github.com/google/conscrypt/tree/2.5.3	Apache-2.0	TLS 1.3 和配对密钥导出，未修改。	conscrypt-LICENSE.txt|conscrypt-NOTICE.txt	org.conscrypt:conscrypt-android:2.5.3
 SPAKE2 Android	Muntashir Al-Islam 及贡献者	2.2.1	https://github.com/MuntashirAkon/spake2-java/tree/2.2.1	LGPL-3.0	无线调试配对交换，未修改。允许为调试修改版库而逆向工程，可替换依赖重新链接。	spake2-LICENSE.txt|spake2-NOTICE.txt	com.github.MuntashirAkon.spake2-java:spake2-android:2.2.1
 Bouncy Castle	The Legion of the Bouncy Castle Inc.	1.81	https://github.com/bcgit/bc-java/tree/r1rv81	Bouncy Castle License	配对密钥派生和加密，未修改。	bouncycastle-LICENSE.txt	org.bouncycastle:bcprov-jdk15to18:1.81
+
+RecorderX · Apache-2.0
+snap24 and contributors · 9219b0725eea09607c89808e829c09127f7f78f3
+https://github.com/snap24/RecorderX
+录屏编码、内录、音画同步和 MP4 封装。修改说明见 RecorderX-NOTICE.txt。
+RecorderX-LICENSE.txt

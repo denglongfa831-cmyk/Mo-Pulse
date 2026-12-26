@@ -2,6 +2,7 @@ package com.moqiu.monex.pulse.ui
 
 import android.hardware.display.DisplayManager
 import android.view.Display
+import com.moqiu.monex.pulse.recording.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -100,6 +101,13 @@ internal fun QuickPanel(
                                 GlassSurface(Modifier.size(34.dp).semantics { contentDescription = "关闭" },
                                     shape = Pill, onClick = dismiss) { Icon(Glyph.Close, Modifier.size(17.dp)) }
                             }
+                            val video by videoState.collectAsState()
+                            if (video.active) {
+                                QuickKey("停止录制并保存", Modifier.fillMaxWidth(), active = true) {
+                                    view.context.controlVideo(SAVE_VIDEO)
+                                    dismiss()
+                                }
+                            }
                             if (!allowed && visible) Caption(if (root.checking) "验证中" else "请验证 Root 或 ADB")
                             if (editing) {
                                 DurationEditor(limit, { editing = false }) { limit = it; editing = false }
@@ -130,7 +138,7 @@ internal fun QuickPanel(
 // The sampled content belongs to this window. A third-party app's Surface is inaccessible.
 // Draw a brand pulse that shifts with the controls, with no frame loop while idle.
 @Composable
-private fun PulseScene(modifier: Modifier, recording: Boolean, showing: Boolean, editing: Boolean, limit: Long?) {
+internal fun PulseScene(modifier: Modifier, recording: Boolean, showing: Boolean, editing: Boolean, limit: Long?) {
     val colors = palette
     val position = animateFloatAsState(when {
         editing -> .5f
@@ -271,7 +279,7 @@ internal fun quickDuration(minutes: String, seconds: String): Long? {
 
 // An inline dialog keeps the window non-focusable, including during numeric entry.
 @Composable
-private fun DurationEditor(initial: Long?, cancel: () -> Unit, accept: (Long) -> Unit) {
+internal fun DurationEditor(initial: Long?, cancel: () -> Unit, accept: (Long) -> Unit) {
     var minutes by remember { mutableStateOf(initial?.div(60)?.toString().orEmpty()) }
     var seconds by remember { mutableStateOf(initial?.rem(60)?.toString().orEmpty()) }
     var minuteField by remember { mutableStateOf(true) }

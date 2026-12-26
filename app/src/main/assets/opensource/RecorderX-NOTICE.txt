@@ -1,0 +1,5 @@
+RecorderX by snap24 and contributors, Apache License 2.0
+https://github.com/snap24/RecorderX/tree/9219b0725eea09607c89808e829c09127f7f78f3
+MoPulse adapts RecordingSession.java for playback audio only, hardware encoder
+negotiation, monotonic timing, MediaStore and service lifecycle integration.
+See RecorderX-LICENSE.txt for the complete license.

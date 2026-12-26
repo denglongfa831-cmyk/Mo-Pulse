@@ -50,6 +50,7 @@ import com.moqiu.monex.pulse.preferences.ThemeChoice
 internal enum class Tab(val label: String, val icon: SfSymbol) {
     Home("首页", SfSymbol.House),
     Display("显示", SfSymbol.SquareStack),
+    Video("录制", SfSymbol.PlayFilled),
     Monitor("监测", SfSymbol.Waveform),
     Records("记录", SfSymbol.MusicNoteList),
 }
@@ -188,6 +189,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                             Tab.Home -> "MoPulse"
                             Tab.Records -> "性能记录"
                             Tab.Display -> "显示管理"
+                            Tab.Video -> "屏幕录制"
                             Tab.Monitor -> "实时监测"
                             null -> Route.valueOf(key).label
                         }
@@ -221,6 +223,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                     Route.Schemes.name -> {
                                         DisplaySchemesPage(savedSchemes, schemes, displayDraft, display.value, original, safety, controls)
                                     }
+                                    Tab.Video.name -> ScreenPage()
                                     Tab.Monitor.name -> {
                                         MonitorPage(mode, permissions.verified(mode), { permissionPage(Route.Main) }, {
                                             overlayParent = Route.Main

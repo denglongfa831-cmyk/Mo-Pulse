@@ -1,9 +1,8 @@
 package com.moqiu.monex.pulse.monitor
 
-import android.app.Notification
+import com.moqiu.monex.pulse.recording.*
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -15,7 +14,6 @@ import android.provider.Settings
 import android.widget.Toast
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.collectLatest
-import com.moqiu.monex.pulse.R
 import com.moqiu.monex.pulse.device.defaultPanelRate
 import com.moqiu.monex.pulse.permissions.MonitorRead
 import com.moqiu.monex.pulse.permissions.CommandResult
@@ -63,7 +61,6 @@ class MonitorService : Service() {
     private var priorFrameNs = 0L
     private val home by lazy { homePackage() }
     private var panelApp: Pair<ForegroundApp, Long>? = null
-    private var shownNotice: QuickNotice? = null
 
     private val screenOff = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context, intent: Intent) {
@@ -105,7 +102,6 @@ class MonitorService : Service() {
         scope.launch {
             CaptureRecorder.state.map { it.session to it.seconds }.distinctUntilChanged().collect {
                 renderWindows(false)
-                if (MonitorRuntime.state.value.running) refreshNotice()
             }
         }
         scope.launch {
@@ -185,9 +181,9 @@ class MonitorService : Service() {
                 }
                 if (!state.running && !state.initializing) {
                     try {
-                        val notice = notification()
-                        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIFICATION, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-                        else startForeground(NOTIFICATION, notice)
+                        val notice = pulseNotification(true)
+                        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTICE_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                        else startForeground(NOTICE_ID, notice)
                         verifyAndBegin()
                     } catch (e: Exception) {
                         MonitorDiagnostics.event("service/start", "${e.javaClass.simpleName} ${e.message.orEmpty()}")
@@ -267,7 +263,7 @@ class MonitorService : Service() {
                 begin()
                 preferences.resumeWanted = true
                 renderWindows(true)
-                refreshNotice(force = true)
+                refreshNotice()
                 if (quickRequested) {
                     openQuick(shadeRequested)
                     quickRequested = false
@@ -474,27 +470,16 @@ class MonitorService : Service() {
         MonitorRuntime.set(current.copy(id = null, initializing = false,
             frames = current.frames.copy(stats = current.frames.stats.copy(liveFps = null, liveMs = null), reason = "监测已停止"),
             power = PowerReading(reason = "监测已停止")))
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        val recording = videoState.value.phase != Phase.Idle
+        stopForeground(if (recording) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
+        if (recording) runCatching {
+            getSystemService(NotificationManager::class.java).notify(NOTICE_ID, pulseNotification(false))
+        }
         super.onDestroy()
     }
 
-    private fun refreshNotice(force: Boolean = false) {
-        val presentation = quickNotice(MonitorRuntime.state.value, CaptureRecorder.state.value)
-        if (!force && presentation == shownNotice) return
-        shownNotice = presentation
-        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(presentation)) }
-    }
-
-    private fun notification(presentation: QuickNotice = quickNotice(MonitorRuntime.state.value, CaptureRecorder.state.value)): Notification {
-        val panel = PendingIntent.getService(this, 105,
-            Intent(this, MonitorService::class.java).setAction(QUICK), PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, MONITOR_CHANNEL)
-            .setSmallIcon(R.drawable.ic_monitor_status).setContentTitle(presentation.title)
-            .setContentText(presentation.text)
-            .setContentIntent(panel).setOngoing(true).setOnlyAlertOnce(true)
-            .setColor(0xff007aff.toInt()).setShowWhen(false)
-            .setCategory(Notification.CATEGORY_SERVICE)
-            .build()
+    private fun refreshNotice() {
+        runCatching { getSystemService(NotificationManager::class.java).notify(NOTICE_ID, pulseNotification(true)) }
     }
 
     companion object {
@@ -504,18 +489,6 @@ class MonitorService : Service() {
         internal const val RECORD_START = "com.moqiu.monex.pulse.monitor.RECORD_START"
         internal const val RECORD_STOP = "com.moqiu.monex.pulse.monitor.RECORD_STOP"
         internal const val RECORD_GAME = "com.moqiu.monex.pulse.monitor.RECORD_GAME"
-        private const val QUICK = "com.moqiu.monex.pulse.monitor.QUICK"
-        private const val NOTIFICATION = 3091
+        internal const val QUICK = "com.moqiu.monex.pulse.monitor.QUICK"
     }
-}
-
-internal data class QuickNotice(val title: String, val text: String, val recording: Boolean)
-
-internal fun quickNotice(monitor: MonitorState, capture: CaptureState): QuickNotice {
-    val status = when {
-        capture.active -> "记录中 · ${elapsedLabel(capture.seconds)}"
-        monitor.running -> "监测中"
-        else -> "正在启动监测"
-    }
-    return QuickNotice("MoPulse", "$status  ·  轻点打开快捷控制", capture.active)
 }

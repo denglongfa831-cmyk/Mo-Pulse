@@ -23,6 +23,9 @@ internal fun MonitorPage(
     onDetails: () -> Unit,
     actualHz: Float?, onSmart: () -> Unit,
 ) {
+    if (com.moqiu.monex.pulse.recording.videoState.collectAsState().value.active) {
+        Caption("录屏可能影响帧率数据")
+    }
     if (mode == WorkMode.Normal || !verified) {
         MonitoringAccessRequired(mode, onPermission)
         return
