@@ -27,16 +27,18 @@ internal class GameWatch(private val app: Context, private val report: (Boolean,
     private val home by lazy { app.homePackage() }
     private var cursor = System.currentTimeMillis() - 300_000
     private var resumed: ForegroundApp? = null
-    private var cached: Pair<String, Boolean>? = null
+    @Volatile private var cached: Pair<String, Boolean>? = null
     private val observe: (ForegroundSnapshot?, Long) -> Unit = { view, time ->
         scope.launch { report(isGame(view?.smartForeground(app.packageName)), time) }
     }
 
+    @Suppress("DEPRECATION")
     private fun isGame(target: ForegroundApp?): Boolean {
         if (target == null || !target.recordable(app.packageName, home)) return false
         val pkg = target.packageName
         return cached?.takeIf { it.first == pkg }?.second ?: runCatching {
-            app.packageManager.getApplicationInfo(pkg, 0).category == ApplicationInfo.CATEGORY_GAME
+            val info = app.packageManager.getApplicationInfo(pkg, 0)
+            info.category == ApplicationInfo.CATEGORY_GAME || info.flags and ApplicationInfo.FLAG_IS_GAME != 0
         }.getOrDefault(false).also { cached = pkg to it }
     }
 

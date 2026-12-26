@@ -15,9 +15,31 @@ import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
-internal class ReplayOutput(context: Context, seconds: Long) : Closeable {
+internal class ReplayOutput(context: Context, private val seconds: Long) : Closeable {
     private val app = context.applicationContext
-    private val ring = ReplayRing(app.cacheDir, seconds)
+    private var ring = ReplayRing(app.cacheDir, seconds, requireFocus = true)
+    private var previous: ReplayRing? = null
+    private var previousVideo: MediaFormat? = null
+    private var previousAudio: MediaFormat? = null
+
+    fun changeFormat() {
+        previous?.close()
+        previous = ring
+        previousVideo = videoFormat
+        previousAudio = audioFormat
+        ring = ReplayRing(app.cacheDir, seconds, requireFocus = true)
+        videoFormat = null
+        audioFormat = null
+    }
+
+    fun focus(game: Boolean): Long {
+        val end = ring.focus(game)
+        if (game && previous != null && end > 0 && ring.ready()) {
+            previous?.close()
+            previous = null
+        }
+        return end
+    }
     @Volatile var videoFormat: MediaFormat? = null
     @Volatile var audioFormat: MediaFormat? = null
     @Volatile var failed = false
@@ -33,9 +55,13 @@ internal class ReplayOutput(context: Context, seconds: Long) : Closeable {
 
     fun save() {
         if (inFlight.get() >= 3) return toast("回放保存中，请稍后再试")
-        val video = videoFormat ?: return toast("回放缓冲中")
-        val clip = ring.snapshot() ?: return toast("回放缓冲中")
-        val audio = audioFormat?.takeIf { clip.frames.any { frame -> !frame.video } }
+        val latest = ring.snapshot()
+        val clip = latest ?: previous?.snapshot() ?: return toast("回放缓冲中")
+        val video = (if (latest == null) previousVideo else videoFormat) ?: run {
+            clip.close()
+            return toast("回放缓冲中")
+        }
+        val audio = (if (latest == null) previousAudio else audioFormat)?.takeIf { clip.frames.any { frame -> !frame.video } }
         inFlight.incrementAndGet()
         exports.execute {
             try {
@@ -97,7 +123,10 @@ internal class ReplayOutput(context: Context, seconds: Long) : Closeable {
     }
 
     fun cancel() { cancelled = true }
-    override fun close() = ring.close()
+    override fun close() {
+        previous?.close()
+        ring.close()
+    }
 
     companion object {
         // Serialize pending-row recovery and exports across successive sessions.

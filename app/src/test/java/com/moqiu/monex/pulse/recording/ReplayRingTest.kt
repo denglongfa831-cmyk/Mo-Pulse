@@ -67,6 +67,27 @@ class ReplayRingTest {
         assertTrue(temp.root.listFiles()!!.isEmpty())
     }
 
+    @Test fun shadeAndExitKeepOnlyConfirmedFramesAcrossMultipleSaves() {
+        ReplayRing(temp.root, 15, requireFocus = true).use { ring ->
+            ring.add(0, true)
+            ring.add(100)
+            assertNull(ring.snapshot())
+            ring.focus(true)
+            ring.add(200, video = false)
+            ring.add(250)
+            repeat(2) {
+                checkNotNull(ring.snapshot()).use { assertEquals(100000L, it.frames.last().pts) }
+            }
+            assertEquals(100000L, ring.focus(false))
+            ring.add(101, true)
+            ring.add(140)
+            ring.focus(true)
+            checkNotNull(ring.snapshot()).use {
+                assertEquals(listOf(0L, 100000L, 101000L, 140000L), it.frames.map { frame -> frame.pts })
+            }
+        }
+    }
+
     @Test fun replayDoesNotOfferNormalPauseOrTimer() {
         val state = VideoState(Phase.Replay)
         assertFalse(state.active)

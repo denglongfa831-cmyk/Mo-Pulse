@@ -93,7 +93,7 @@ public class RecordingSession {
 
     private final Context context;
     private final MediaProjection mediaProjection;
-    private final EncoderSettings settings;
+    private EncoderSettings settings;
 
     private MediaCodec videoEncoder;
     private MediaCodec audioEncoder;
@@ -107,6 +107,10 @@ public class RecordingSession {
     private int appliedBitrate;
     private final Handler control = new Handler(Looper.myLooper());
     private Runnable onReplayFailure;
+    private java.util.function.Consumer<Boolean> visibility;
+    public void setVisibilityListener(java.util.function.Consumer<Boolean> listener) {
+        visibility = listener;
+    }
     private Runnable onMovieFailure;
     private volatile MediaMuxer muxer;
     private AudioRecord audioRecord;
@@ -135,15 +139,9 @@ public class RecordingSession {
     private volatile boolean videoEosRequestedOrFailed = false;
 
     private final Object pauseLock = new Object();
-    private final List<PauseInterval> pauseIntervals = new ArrayList<>();
-    private long activePauseStartUs = -1L;
-
-    private volatile long originUs = -1L;
     private volatile long firstVideoMonoUs = -1L;
     private long videoClockOffsetUs = 0L;
     private boolean videoClockOffsetResolved = false;
-    private long lastWrittenVideoPtsUs = -1L;
-    private long lastWrittenAudioPtsUs = -1L;
     private long muxerWaitStartMs = 0L;
     private final ArrayDeque<EncodedSample> pendingVideoSamples = new ArrayDeque<>();
     private final ArrayDeque<EncodedSample> pendingAudioSamples = new ArrayDeque<>();
@@ -155,11 +153,6 @@ public class RecordingSession {
     private Thread audioThread;
     private Thread videoThread;
     private Thread muxerWriterThread;
-
-    private long sessionStartTimeMs = -1;
-    private long pauseStartTimeMs = -1;
-    private long totalPauseDurationMs = 0;
-
 
     private Uri outputUri;
 
@@ -203,11 +196,6 @@ public class RecordingSession {
 
     public void pause() {
         if (isRecording.get() && isPaused.compareAndSet(false, true)) {
-            long nowUs = System.nanoTime() / 1000L;
-            synchronized (pauseLock) {
-                activePauseStartUs = nowUs;
-            }
-            pauseStartTimeMs = SystemClock.elapsedRealtime();
             if (virtualDisplay != null) virtualDisplay.setSurface(null);
             if (videoEncoder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
                 try {
@@ -224,11 +212,7 @@ public class RecordingSession {
 
     public void resume() {
         if (isRecording.get() && isPaused.compareAndSet(true, false)) {
-            finalizeActivePauseInterval(System.nanoTime() / 1000L);
-            if (pauseStartTimeMs != -1) {
-                totalPauseDurationMs += (SystemClock.elapsedRealtime() - pauseStartTimeMs);
-                pauseStartTimeMs = -1;
-            }
+            synchronized (pauseLock) { pauseLock.notifyAll(); }
             if (videoEncoder != null) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
                     try {
@@ -246,20 +230,9 @@ public class RecordingSession {
         }
     }
 
-    private void finalizeActivePauseInterval(long endUs) {
+    private void awaitCapture() throws InterruptedException {
         synchronized (pauseLock) {
-            if (activePauseStartUs != -1L) {
-                if (endUs > activePauseStartUs) {
-                    pauseIntervals.add(new PauseInterval(activePauseStartUs, endUs));
-                }
-                activePauseStartUs = -1L;
-            }
-        }
-    }
-
-    private long adjustForPausesUs(long sampleMonoUs) {
-        synchronized (pauseLock) {
-            return adjustedTime(sampleMonoUs, pauseIntervals, activePauseStartUs);
+            while (isPaused.get() && isRecording.get()) pauseLock.wait();
         }
     }
 
@@ -287,8 +260,6 @@ public class RecordingSession {
             }
             Log.i(TAG, "start() called. Initializing session components...");
             resetMuxerAndTimingState();
-            totalPauseDurationMs = 0;
-            pauseStartTimeMs = -1;
 
             try {
                 if (replay == null) startMovie();
@@ -316,37 +287,46 @@ public class RecordingSession {
                 Log.d(TAG, "Starting encoders...");
 
                 int density = context.getResources().getConfiguration().densityDpi;
-                Log.d(TAG, "Registering MediaProjection callback...");
-                if (projectionCallback != null) {
-                    mediaProjection.unregisterCallback(projectionCallback);
-                }
-                projectionCallback = new MediaProjection.Callback() {
-                    @Override
-                    public void onStop() {
-                        if (released.get()) {
-                            Log.i(TAG, "Ignoring onStop() for an already-released session");
-                            return;
-                        }
-                        Log.i(TAG, "MediaProjection onStop() triggered by system");
-                        if (listener != null) {
-                            listener.onSystemStop();
-                        } else {
-                            stop();
-                        }
-                    }
-                };
-                mediaProjection.registerCallback(projectionCallback, mainHandler);
-
-                Log.d(TAG, "Creating VirtualDisplay (" + activeWidth + "x" + activeHeight + "@" + activeFps + "fps)...");
-                virtualDisplay = mediaProjection.createVirtualDisplay("MoPulse",
-                        activeWidth, activeHeight, density,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                        null, null, null);
-
                 if (virtualDisplay == null) {
-                    throw new IOException("Failed to create virtual display");
+                    Log.d(TAG, "Registering MediaProjection callback...");
+                    if (projectionCallback != null) {
+                        mediaProjection.unregisterCallback(projectionCallback);
+                    }
+                    projectionCallback = new MediaProjection.Callback() {
+                        @Override
+                        public void onCapturedContentVisibilityChanged(boolean visible) {
+                            if (!released.get()) control.post(() -> visibility.accept(visible));
+                        }
+
+                        @Override
+                        public void onStop() {
+                            if (released.get()) {
+                                Log.i(TAG, "Ignoring onStop() for an already-released session");
+                                return;
+                            }
+                            Log.i(TAG, "MediaProjection onStop() triggered by system");
+                            if (listener != null) {
+                                listener.onSystemStop();
+                            } else {
+                                stop();
+                            }
+                        }
+                    };
+                    mediaProjection.registerCallback(projectionCallback, mainHandler);
+
+                    Log.d(TAG, "Creating VirtualDisplay (" + activeWidth + "x" + activeHeight + "@" + activeFps + "fps)...");
+                    virtualDisplay = mediaProjection.createVirtualDisplay("MoPulse",
+                            activeWidth, activeHeight, density,
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                            null, null, null);
+
+                    if (virtualDisplay == null) {
+                        throw new IOException("Failed to create virtual display");
+                    }
+                } else {
+                    // Android 14+ grants exactly one display. A format change only resizes it.
+                    virtualDisplay.resize(activeWidth, activeHeight, density);
                 }
-                sessionStartTimeMs = SystemClock.elapsedRealtime();
                 if (replay != null) pause();
                 else virtualDisplay.setSurface(inputSurface);
                 startEncodingThreads();
@@ -476,7 +456,7 @@ public class RecordingSession {
             format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, (float) fps);
         }
 
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, replay == null ? 2 : 1);
         format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 250_000L);
         format.setInteger(MediaFormat.KEY_BITRATE_MODE, bitrateMode);
 
@@ -1168,18 +1148,11 @@ public class RecordingSession {
             writerStopRequested = false;
             writerAbortRequested = false;
             writerFailed = false;
-            originUs = -1L;
             firstVideoMonoUs = -1L;
             videoClockOffsetUs = 0L;
             videoClockOffsetResolved = false;
-            lastWrittenVideoPtsUs = -1L;
-            lastWrittenAudioPtsUs = -1L;
             muxerWaitStartMs = 0L;
             clearPendingSamplesLocked();
-        }
-        synchronized (pauseLock) {
-            pauseIntervals.clear();
-            activePauseStartUs = -1L;
         }
         isStopping.set(false);
         eosDeadlineMs = 0L;
@@ -1304,34 +1277,8 @@ public class RecordingSession {
             return false;
         }
 
-        long rawFirstVidUs = pendingVideoSamples.peekFirst().info.presentationTimeUs;
-        long rawFirstAudUs = (audioTrackIndex != -1 && !pendingAudioSamples.isEmpty())
-                ? pendingAudioSamples.peekFirst().info.presentationTimeUs
-                : Long.MAX_VALUE;
-        long adjFirstVidUs = adjustForPausesUs(rawFirstVidUs);
-        long adjFirstAudUs = (rawFirstAudUs == Long.MAX_VALUE)
-                ? Long.MAX_VALUE
-                : adjustForPausesUs(rawFirstAudUs);
-        originUs = Math.min(adjFirstVidUs, adjFirstAudUs);
-
-        try {
-
-            muxerStarted = true;
-            Log.i(TAG, "Muxer started (videoTrack=" + videoTrackIndex + ", audioTrack=" + audioTrackIndex
-                    + ", originUs=" + originUs + ", firstVidUs=" + adjFirstVidUs
-                    + ", firstAudUs=" + (adjFirstAudUs == Long.MAX_VALUE ? -1L : adjFirstAudUs)
-                    + ", preBufferedVideo=" + pendingVideoSamples.size()
-                    + ", preBufferedAudio=" + pendingAudioSamples.size() + ")");
-        } catch (Exception e) {
-            Log.e(TAG, "Muxer start failed", e);
-            writerFailed = true;
-            pendingAudioFormat = null;
-            clearPendingSamplesLocked();
-            muxerLock.notifyAll();
-            postStopOnFatalError();
-            return false;
-        }
-
+        // The stream is ready. The movie muxer starts lazily at its own first sync frame.
+        muxerStarted = true;
         boolean firstVideoIsKeyFrame = flushPendingSamplesLocked();
         return !firstVideoIsKeyFrame;
     }
@@ -1383,20 +1330,20 @@ public class RecordingSession {
                 EncodedSample sample = pendingVideoSamples.pollFirst();
                 if (sample != null) {
                     pendingVideoBytes = Math.max(0L, pendingVideoBytes - sample.info.size);
-                    enqueueNormalizedToWriterLocked(sample);
+                    enqueueToWriterLocked(sample);
                 }
             } else {
                 EncodedSample sample = pendingAudioSamples.pollFirst();
                 if (sample != null) {
                     pendingAudioBytes = Math.max(0L, pendingAudioBytes - sample.info.size);
-                    enqueueNormalizedToWriterLocked(sample);
+                    enqueueToWriterLocked(sample);
                 }
             }
         }
         return firstVideoIsKeyFrame;
     }
 
-    private void enqueueNormalizedToWriterLocked(EncodedSample sample) {
+    private void enqueueToWriterLocked(EncodedSample sample) {
         int trackIndex = sample.isVideo ? videoTrackIndex : audioTrackIndex;
         if (!muxerStarted || (muxer == null && replay == null) || trackIndex == -1 || sample.info.size <= 0) {
             return;
@@ -1446,7 +1393,7 @@ public class RecordingSession {
                 if (expectedGen != sessionGeneration || writerAbortRequested || writerFailed || !muxerStarted) {
                     return;
                 }
-                enqueueNormalizedToWriterLocked(sample);
+                enqueueToWriterLocked(sample);
             } else if (sample.isVideo) {
                 enqueuePendingVideoLocked(sample);
                 needSync = maybeStartMuxerLocked();
@@ -1489,7 +1436,7 @@ public class RecordingSession {
                         return;
                     }
                     try {
-                        muxerLock.wait(50L);
+                        muxerLock.wait();
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         return;
@@ -1580,11 +1527,19 @@ public class RecordingSession {
 
     private boolean sendingMovie, sendingReplay;
 
+    public void confirmGame() {
+        synchronized (muxerIoLock) {
+            if (sendingReplay && replay != null) replay.focus(true);
+        }
+    }
+
     public void route(boolean movie, boolean game) {
         synchronized (muxerIoLock) {
             long now = System.nanoTime() / 1000L;
             if (movie) movieClock.enable(now); else movieClock.disable();
-            if (game) replayClock.enable(now); else replayClock.disable();
+            if (game) replayClock.enable(now);
+            else if (sendingReplay && replay != null) replayClock.rewindTo(replay.focus(false));
+            else replayClock.disable();
         }
         if (!movie && !game) pause();
         else if (isPaused()) resume();
@@ -1600,6 +1555,7 @@ public class RecordingSession {
             fps = level == 2 ? Math.min(24, fps / 2) : Math.min(45, fps * 3 / 4);
             rate = level == 2 ? rate / 2 : rate * 3 / 4;
         }
+        if (appliedBitrate == 0) appliedBitrate = activeBitrate;
         if (rate != appliedBitrate && videoEncoder != null) {
             try {
                 Bundle params = new Bundle();
@@ -1630,7 +1586,9 @@ public class RecordingSession {
     private void fallbackSurface() {
         limiterUnavailable = true;
         closeLimiter();
-        if (virtualDisplay != null && !isPaused()) virtualDisplay.setSurface(inputSurface);
+        try {
+            if (virtualDisplay != null && !isPaused()) virtualDisplay.setSurface(inputSurface);
+        } catch (RuntimeException e) { postStopOnFatalError(); }
         requestVideoSyncFrame();
     }
 
@@ -1664,7 +1622,7 @@ public class RecordingSession {
             while (expectedGen == sessionGeneration && (isRecording.get()
                     || (isStopping.get() && !videoEosRequestedOrFailed && SystemClock.elapsedRealtime() < eosDeadlineMs))) {
                 if (isPaused.get() && isRecording.get()) {
-                    SystemClock.sleep(80);
+                    awaitCapture();
                     continue;
                 }
                 int outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 10000);
@@ -1916,7 +1874,7 @@ public class RecordingSession {
             while (expectedGen == sessionGeneration && isRecording.get() && !audioTrackAbandoned) {
                 if (isPaused.get()) {
                     primaryRecord.stop();
-                    while (isPaused.get() && isRecording.get()) SystemClock.sleep(100);
+                    awaitCapture();
                     if (!isRecording.get()) break;
                     primaryRecord.startRecording();
                     totalPrimaryFramesRead = 0;
@@ -2101,76 +2059,93 @@ public class RecordingSession {
         }
     }
 
+    // Only change encoder format when an ordinary recording joins a conflicting preset.
+    // Never rebuild on pause, stop or thermal transitions.
+    public void preferMovie(EncoderSettings normal) throws IOException {
+        synchronized (sessionLifecycleLock) {
+            if (settings.getResolution() == normal.getResolution()
+                    && settings.getFpsValue() == normal.getFpsValue()) return;
+            route(false, false);
+            shutdownEncoders(true);
+            settings = normal;
+            appliedBitrate = 0;
+            audioFormat = videoFormat = null;
+            replayClock = new TrackClock();
+            replay.changeFormat();
+            start();
+        }
+    }
+
     public void stop() {
         synchronized (sessionLifecycleLock) {
             if (!released.compareAndSet(false, true)) return;
-            cancelWatchdogTimers();
-            eosDeadlineMs = SystemClock.elapsedRealtime() + EOS_DRAIN_TIMEOUT_MS;
-            isStopping.set(true);
-            isRecording.set(false);
-
-            if (projectionCallback != null) {
-                try { mediaProjection.unregisterCallback(projectionCallback); } catch (Exception ignored) {}
-                projectionCallback = null;
-            }
-
-            if (isPaused.getAndSet(false)) {
-                finalizeActivePauseInterval(System.nanoTime() / 1000L);
-                if (pauseStartTimeMs != -1L) {
-                    totalPauseDurationMs += (SystemClock.elapsedRealtime() - pauseStartTimeMs);
-                    pauseStartTimeMs = -1L;
-                }
-                if (videoEncoder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-                    try {
-                        Bundle params = new Bundle();
-                        params.putInt(MediaCodec.PARAMETER_KEY_SUSPEND, 0);
-                        videoEncoder.setParameters(params);
-                    } catch (Exception ignored) {}
-                }
-            }
-
-            if (virtualDisplay != null) {
-                try { virtualDisplay.release(); } catch (Exception ignored) {}
-                virtualDisplay = null;
-            }
-
-            closeLimiter();
-            boolean videoEosSignaled = false;
-            if (videoEncoder != null && videoThread != null) {
-                try {
-                    videoEncoder.signalEndOfInputStream();
-                    videoEosSignaled = true;
-                } catch (Exception e) {
-                    Log.w(TAG, "signalEndOfInputStream failed", e);
-                }
-            }
-            if (!videoEosSignaled) {
-                videoEosRequestedOrFailed = true;
-            }
-
-            stopAudioCaptureRecords();
-            try {
-                if (videoThread != null) videoThread.join(EOS_DRAIN_TIMEOUT_MS + 500L);
-                if (audioThread != null) audioThread.join(EOS_DRAIN_TIMEOUT_MS + 500L);
-            } catch (InterruptedException ignored) {}
-            sessionGeneration++;
-            videoThread = null;
-            audioThread = null;
-            isStopping.set(false);
-            synchronized (muxerLock) {
-                muxerLock.notifyAll();
-            }
-
-            releaseEncoderAndSurface(videoEncoder, inputSurface);
-            videoEncoder = null;
-            inputSurface = null;
-            releaseAudioResources();
-
-            shutdownMuxerWriterAndMuxer(false, MUXER_WRITER_JOIN_TIMEOUT_MS);
+            shutdownEncoders(false);
             if (replay != null) replay.close();
             finishMovie(false);
             try { mediaProjection.stop(); } catch (Exception ignored) {}
         }
+    }
+
+    private void shutdownEncoders(boolean keepDisplay) {
+        cancelWatchdogTimers();
+        eosDeadlineMs = SystemClock.elapsedRealtime() + EOS_DRAIN_TIMEOUT_MS;
+        isStopping.set(true);
+        isRecording.set(false);
+
+        if (!keepDisplay && projectionCallback != null) {
+            try { mediaProjection.unregisterCallback(projectionCallback); } catch (Exception ignored) {}
+            projectionCallback = null;
+        }
+
+        if (isPaused.getAndSet(false)) {
+            synchronized (pauseLock) { pauseLock.notifyAll(); }
+            if (videoEncoder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                try {
+                    Bundle params = new Bundle();
+                    params.putInt(MediaCodec.PARAMETER_KEY_SUSPEND, 0);
+                    videoEncoder.setParameters(params);
+                } catch (Exception ignored) {}
+            }
+        }
+
+        if (!keepDisplay && virtualDisplay != null) {
+            try { virtualDisplay.release(); } catch (Exception ignored) {}
+            virtualDisplay = null;
+        }
+
+        closeLimiter();
+        boolean videoEosSignaled = false;
+        if (videoEncoder != null && videoThread != null) {
+            try {
+                videoEncoder.signalEndOfInputStream();
+                videoEosSignaled = true;
+            } catch (Exception e) {
+                Log.w(TAG, "signalEndOfInputStream failed", e);
+            }
+        }
+        if (!videoEosSignaled) {
+            videoEosRequestedOrFailed = true;
+        }
+
+        stopAudioCaptureRecords();
+        try {
+            if (videoThread != null) videoThread.join(EOS_DRAIN_TIMEOUT_MS + 500L);
+            if (audioThread != null) audioThread.join(EOS_DRAIN_TIMEOUT_MS + 500L);
+        } catch (InterruptedException ignored) {}
+        sessionGeneration++;
+        videoThread = null;
+        audioThread = null;
+        isStopping.set(false);
+        synchronized (muxerLock) {
+            muxerLock.notifyAll();
+        }
+
+        releaseEncoderAndSurface(videoEncoder, inputSurface);
+        videoEncoder = null;
+        inputSurface = null;
+        releaseAudioResources();
+
+        shutdownMuxerWriterAndMuxer(false, MUXER_WRITER_JOIN_TIMEOUT_MS);
     }
 
     public boolean finishMovie(boolean discard) {
@@ -2248,13 +2223,5 @@ public class RecordingSession {
         postStopOnFatalError();
     }
 
-    public long getActiveDurationMs() {
-        if (sessionStartTimeMs == -1) return 0;
-        long currentMs = SystemClock.elapsedRealtime();
-        if (isPaused.get()) {
-            return (pauseStartTimeMs != -1 ? pauseStartTimeMs : currentMs) - sessionStartTimeMs - totalPauseDurationMs;
-        }
-        return currentMs - sessionStartTimeMs - totalPauseDurationMs;
-    }
 
 }

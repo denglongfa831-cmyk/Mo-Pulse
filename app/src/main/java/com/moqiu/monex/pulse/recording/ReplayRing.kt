@@ -16,12 +16,29 @@ internal class ReplayRing(
     seconds: Long,
     private val capacity: Long = 256L shl 20,
     private val blockSize: Int = 4 shl 20,
+    private val requireFocus: Boolean = false,
 ) : Closeable {
     private val windowUs = seconds * 1_000_000
     private val frames = ArrayDeque<Frame>()
     private var bytes = 0L
     private var latestUs = 0L
     private var closed = false
+    private var unconfirmed = 0
+
+    // Do not export the tail between the last two focus observations.
+    @Synchronized fun focus(game: Boolean): Long {
+        if (!game) {
+            repeat(unconfirmed) {
+                val frame = frames.removeLast()
+                bytes -= frame.size
+                frame.block.release()
+            }
+            latestUs = maxOf(frames.lastOrNull { it.video }?.pts ?: 0,
+                frames.lastOrNull { !it.video }?.pts ?: 0)
+        }
+        unconfirmed = 0
+        return latestUs
+    }
 
     class Block(directory: File) {
         private val channel = FileChannel.open(File(directory, "replay-${UUID.randomUUID()}").toPath(),
@@ -65,6 +82,7 @@ internal class ReplayRing(
     }
 
     private fun evict() {
+        if (unconfirmed == frames.size) unconfirmed--
         val old = frames.removeFirst()
         bytes -= old.size
         old.block.release()
@@ -91,16 +109,23 @@ internal class ReplayRing(
             throw e
         }
         frames.addLast(frame)
+        if (requireFocus) unconfirmed++
         bytes += size
     }
 
     // RecorderX guarantees monotonic timestamps per track, but audio can arrive
     // before the corresponding key frame. Trim both tracks on the same timeline.
+    @Synchronized fun ready(): Boolean {
+        val start = frames.firstOrNull { it.video && it.key } ?: return false
+        return (frames.lastOrNull { it.video }?.pts ?: 0) > start.pts
+    }
+
     @Synchronized fun snapshot(): Clip? {
-        val end = frames.lastOrNull { it.video }?.pts ?: return null
-        val start = frames.firstOrNull { it.video && it.key && it.pts >= latestUs - windowUs }?.pts ?: return null
+        val confirmed = if (unconfirmed == 0) frames else frames.dropLast(unconfirmed)
+        val end = confirmed.lastOrNull { it.video }?.pts ?: return null
+        val start = confirmed.firstOrNull { it.video && it.key && it.pts >= latestUs - windowUs }?.pts ?: return null
         if (end <= start) return null
-        return Clip(frames.filter { it.pts in start..end }.sortedBy { it.pts }, start)
+        return Clip(confirmed.filter { it.pts in start..end }.sortedBy { it.pts }, start)
     }
 
     @Synchronized override fun close() {

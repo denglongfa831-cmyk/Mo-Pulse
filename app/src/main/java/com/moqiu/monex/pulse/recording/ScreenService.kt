@@ -129,6 +129,7 @@ class ScreenService : Service() {
     private var watch: GameWatch? = null
     private var lastFocus = 0L
     private var game = false
+    private var contentVisible = true
     private var movie = false
     private var paused = false
     private var started = 0L
@@ -171,7 +172,7 @@ class ScreenService : Service() {
         val current = session ?: return
         val visible = unlocked
         val record = movie && !paused && visible
-        val cache = replay != null && game && visible
+        val cache = replay != null && game && visible && contentVisible
         if (record && started == 0L) started = SystemClock.elapsedRealtime()
         if (!record && started != 0L) {
             elapsed += SystemClock.elapsedRealtime() - started
@@ -190,6 +191,7 @@ class ScreenService : Service() {
                 lastFocus = at
                 queue.removeCallbacks(stale)
                 queue.postDelayed(stale, 2500)
+                if (active && unlocked) session?.confirmGame()
                 game = active
                 route()
             }
@@ -218,6 +220,17 @@ class ScreenService : Service() {
         power.addThermalStatusListener(thermal)
     }
 
+    private fun encoderSettings(options: ScreenOptions): EncoderSettings {
+        val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        val bounds = createDisplayContext(display)
+            .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION, null)
+            .getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        val max = display.supportedModes.maxOf { it.refreshRate }.roundToInt().coerceAtLeast(1)
+        val target = if (options.fps == 0) max else minOf(options.fps, max)
+        return EncoderSettings(bounds.width(), bounds.height(), options.resolution, target,
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val grant = intent?.getParcelableExtra("projection", Intent::class.java)
         if (!begun && grant != null) {
@@ -230,14 +243,7 @@ class ScreenService : Service() {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
                 val standby = intent?.action == START_REPLAY
                 val options = ScreenOptions.read(this, standby)
-                val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-                val bounds = createDisplayContext(display)
-                    .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION, null)
-                    .getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
-                val max = display.supportedModes.maxOf { it.refreshRate }.roundToInt().coerceAtLeast(1)
-                val target = if (options.fps == 0) max else minOf(options.fps, max)
-                val config = EncoderSettings(bounds.width(), bounds.height(), options.resolution, target,
-                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                val config = encoderSettings(options)
                 queue.post {
                     movie = !standby
                     if (standby) replay = createReplay() else limitMs = options.seconds * 1000
@@ -258,11 +264,16 @@ class ScreenService : Service() {
                 }
                 STOP_REPLAY -> return@post closeReplay()
                 START_VIDEO -> if (!movie) {
+                    val options = ScreenOptions.read(this)
+                    try { current.preferMovie(encoderSettings(options)) } catch (_: Exception) {
+                        return@post end("无法切换录屏画质，请重新授权")
+                    }
                     try { current.startMovie() } catch (_: Exception) {
+                        refresh()
                         message("无法创建录屏，请检查存储空间")
                         return@post
                     }
-                    limitMs = ScreenOptions.read(this).seconds * 1000
+                    limitMs = options.seconds * 1000
                     elapsed = 0
                     movie = true
                     paused = false
@@ -282,6 +293,11 @@ class ScreenService : Service() {
                 .getMediaProjection(Activity.RESULT_OK, data))
             val current = RecordingSession(this, projection, config, replay)
             session = current
+            current.setVisibilityListener { visible ->
+                contentVisible = visible
+                if (!visible) game = false
+                route()
+            }
             current.setListener { queue.post { end("系统已结束屏幕共享") } }
             current.setFailureHandlers({ stopMovie(true, "录屏写入失败") }, { closeReplay("回放缓存失败，请检查存储空间") })
             current.start()

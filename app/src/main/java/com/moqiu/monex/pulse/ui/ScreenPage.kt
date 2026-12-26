@@ -138,7 +138,14 @@ internal fun ScreenPage(close: (() -> Unit)? = null) {
             }
         }
     }
-    if (close == null) ReplaySettings()
+    if (close == null) {
+        ReplaySettings()
+        if (state.phase == Phase.Idle) {
+            Action("开启高能回放", Modifier.fillMaxWidth()) {
+                context.startActivity(Intent(context, ReplayConsent::class.java))
+            }
+        }
+    }
 }
 
 @Composable

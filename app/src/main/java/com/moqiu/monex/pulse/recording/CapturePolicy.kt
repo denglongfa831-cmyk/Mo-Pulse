@@ -17,6 +17,12 @@ internal class TrackClock {
 
     fun disable() { since = Long.MAX_VALUE }
 
+    fun rewindTo(confirmed: Long) {
+        disable()
+        lastVideo = confirmed
+        lastAudio = confirmed
+    }
+
     fun timestamp(pts: Long, video: Boolean, key: Boolean): Long {
         if (pts < since) return -1
         if (origin < 0) {
