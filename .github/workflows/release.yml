@@ -1,0 +1,54 @@
+name: MoPulse ARM64
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - 'third-party/**'
+      - 'gradlew'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'tools/sign-release.sh'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-37.1" "build-tools;37.0.0"
+      - name: Test and shrink
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+      - name: Sign and verify Release
+        env:
+          STORE_B64: ${{ secrets.MOPULSE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.MOPULSE_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${STORE_B64:?Missing MOPULSE_KEYSTORE_BASE64}" "${STORE_PASSWORD:?Missing MOPULSE_STORE_PASSWORD}"
+          dir=$(mktemp -d "$RUNNER_TEMP/mopulse.XXXXXXXX")
+          trap 'rm -rf "$dir"' EXIT
+          printf %s "$STORE_B64" | base64 --decode > "$dir/release.p12"
+          printf '%s\n' "$STORE_PASSWORD" > "$dir/password"
+          unset STORE_B64 STORE_PASSWORD
+          tools/sign-release.sh "$dir/release.p12" "$dir/password"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: MoPulse-ARM64
+          path: app/build/signed/MoPulse-*.apk
+          if-no-files-found: error
