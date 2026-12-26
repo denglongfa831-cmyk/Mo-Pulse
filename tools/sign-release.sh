@@ -14,8 +14,10 @@ info=$("$tools/aapt" dump badging "$source_apk")
 grep -q "^package: name='com.moqiu.monex.pulse' " <<<"$info"
 grep -qx "native-code: 'arm64-v8a'" <<<"$info"
 version=$(sed -n "s/^package: .*versionName='\\([0-9A-Za-z.]*\\)'.*/\\1/p" <<<"$info")
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(Beta[1-9][0-9]*)?$ ]]
-if [[ $version == 2.1.9Beta2 ]]; then
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(Beta[1-9][0-9]*([.][0-9]+)?)?$ ]]
+if [[ $version == 2.1.9Beta2.1 ]]; then
+  grep -q "versionCode='221'" <<<"$info"
+elif [[ $version == 2.1.9Beta2 ]]; then
   grep -q "versionCode='220'" <<<"$info"
 fi
 mkdir -p app/build/signed

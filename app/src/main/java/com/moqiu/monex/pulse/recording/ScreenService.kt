@@ -54,9 +54,29 @@ internal const val NOTICE_ID = 3091
 internal const val START_REPLAY = "replay.start"
 internal const val SAVE_REPLAY = "replay.save"
 internal const val STOP_REPLAY = "replay.stop"
+internal const val CANCEL_VIDEO = "video.cancel"
 internal const val SAVE_VIDEO = "video.save"
 internal const val PAUSE_VIDEO = "video.pause"
 internal const val RESUME_VIDEO = "video.resume"
+
+internal enum class NoticeButton(val label: String, val command: String? = null) {
+    Record("录屏"), Replay("高能回放", START_REPLAY),
+    Pause("暂停录制", PAUSE_VIDEO), Resume("继续录制", RESUME_VIDEO),
+    Cancel("取消录制", CANCEL_VIDEO), Save("保存回放", SAVE_REPLAY), Close("关闭回放", STOP_REPLAY)
+}
+
+internal val VideoState.noticeText get() = when (phase) {
+    Phase.Recording -> "已录制 $subtitle"
+    Phase.Paused -> "已暂停 · $subtitle"
+    else -> ""
+}
+
+internal val Phase.noticeButtons get() = when (this) {
+    Phase.Recording -> NoticeButton.Pause to NoticeButton.Cancel
+    Phase.Paused -> NoticeButton.Resume to NoticeButton.Cancel
+    Phase.Replay -> NoticeButton.Save to NoticeButton.Close
+    Phase.Idle, Phase.Starting, Phase.Saving -> NoticeButton.Record to NoticeButton.Replay
+}
 
 internal fun Context.controlVideo(action: String) {
     startService(Intent(this, ScreenService::class.java).setAction(action))
@@ -72,25 +92,24 @@ internal fun Context.pulseNotification(monitoring: Boolean): Notification {
     } else dialog
     val builder = Notification.Builder(this, MONITOR_CHANNEL)
         .setSmallIcon(R.drawable.ic_monitor_status).setContentTitle("MoPulse")
-        .setContentText(state.subtitle).setContentIntent(panel).setOngoing(true).setOnlyAlertOnce(true)
+        .setContentText(state.noticeText).setContentIntent(panel).setOngoing(true).setOnlyAlertOnce(true)
         .setColor(0xff007aff.toInt()).setShowWhen(false).setCategory(Notification.CATEGORY_SERVICE)
         .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-    if (state.active || state.phase == Phase.Idle) {
-        val control = if (!state.active) dialog else PendingIntent.getService(this, 3101,
-            Intent(this, ScreenService::class.java).setAction(if (state.phase == Phase.Paused) RESUME_VIDEO else PAUSE_VIDEO),
-            PendingIntent.FLAG_IMMUTABLE)
+    fun addButton(button: NoticeButton) {
+        val target = when (button) {
+            NoticeButton.Record -> dialog
+            NoticeButton.Replay -> PendingIntent.getActivity(this, 3102,
+                Intent(this, com.moqiu.monex.pulse.ui.ReplayConsent::class.java)
+                    .setAction(START_REPLAY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+            else -> PendingIntent.getService(this, 3101,
+                Intent(this, ScreenService::class.java).setAction(button.command), PendingIntent.FLAG_IMMUTABLE)
+        }
         builder.addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?,
-            if (state.active) state.action else "录屏", control).build())
+            button.label, target).build())
     }
-    if (state.phase == Phase.Idle || state.phase == Phase.Replay) {
-        val ready = state.phase == Phase.Replay
-        val replayAction = if (ready) PendingIntent.getService(this, 3103,
-            Intent(this, ScreenService::class.java).setAction(SAVE_REPLAY), PendingIntent.FLAG_IMMUTABLE)
-        else PendingIntent.getActivity(this, 3102, Intent(this, com.moqiu.monex.pulse.ui.ReplayConsent::class.java)
-            .setAction(START_REPLAY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
-        builder.addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?,
-            if (ready) "保存回放" else "高能回放", replayAction).build())
-    }
+    val (left, right) = state.phase.noticeButtons
+    addButton(left)
+    addButton(right)
     return builder.build()
 }
 
@@ -152,6 +171,7 @@ class ScreenService : Service() {
             }
             when (intent?.action) {
                 SAVE_VIDEO -> stopVideo()
+                CANCEL_VIDEO -> stopVideo(discard = true)
                 PAUSE_VIDEO -> { current.pause(); tick.run() }
                 RESUME_VIDEO -> { current.resume(); tick.run() }
             }
@@ -197,7 +217,7 @@ class ScreenService : Service() {
         }
     }
 
-    private fun stopVideo() {
+    private fun stopVideo(discard: Boolean = false) {
         val current = session ?: return
         session = null
         queue.removeCallbacks(tick)
@@ -207,7 +227,20 @@ class ScreenService : Service() {
             return
         }
         publish(VideoState(Phase.Saving, current.activeDurationMs / 1000))
+        // Remove only this session's pending row before stop() can publish it.
+        val pending = if (discard) current.outputUri else null
+        val removed = pending != null && runCatching {
+            contentResolver.delete(pending, "is_pending=1", null) == 1
+        }.getOrDefault(false)
         current.stop()
+        if (discard) {
+            val saved = current.outputUri
+            val cancelled = removed || saved == null || runCatching {
+                contentResolver.delete(saved, null, null) == 1
+            }.getOrDefault(false)
+            main.post { finish(if (cancelled) "已取消录制" else "录制已结束，视频删除失败") }
+            return
+        }
         main.post { finish(if (current.outputUri == null) "未能保存录屏" else "录屏已保存至相册") }
     }
 

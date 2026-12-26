@@ -13,6 +13,19 @@ class ScreenRecordingTest {
         assertEquals("继续录制", VideoState(Phase.Paused).action)
     }
 
+    @Test fun notificationTextAndActionsStayInSync() {
+        fun checkNotice(phase: Phase, text: String, left: Pair<String, String?>, right: Pair<String, String?>) {
+            assertEquals(text, VideoState(phase, 5).noticeText)
+            assertEquals(listOf(left, right), phase.noticeButtons.toList().map { it.label to it.command })
+        }
+        for (phase in listOf(Phase.Idle, Phase.Starting, Phase.Saving)) {
+            checkNotice(phase, "", "录屏" to null, "高能回放" to START_REPLAY)
+        }
+        checkNotice(Phase.Recording, "已录制 00:05", "暂停录制" to PAUSE_VIDEO, "取消录制" to CANCEL_VIDEO)
+        checkNotice(Phase.Paused, "已暂停 · 00:05", "继续录制" to RESUME_VIDEO, "取消录制" to CANCEL_VIDEO)
+        checkNotice(Phase.Replay, "", "保存回放" to SAVE_REPLAY, "关闭回放" to STOP_REPLAY)
+    }
+
     @Test fun bothTracksExcludePausesIncludingDelayedSamples() {
         val pauses = listOf(RecordingSession.PauseInterval(100, 300), RecordingSession.PauseInterval(500, 700))
         fun time(us: Long) = RecordingSession.adjustedTime(us, pauses, 900)
