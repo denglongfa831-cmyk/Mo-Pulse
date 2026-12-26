@@ -20,7 +20,7 @@ gh secret list -R "$repo"
 
 [仓库 Secrets](https://github.com/denglongfa831-cmyk/Mo-Pulse/settings/secrets/actions) 中应有上述两个名称。不要把密码写进终端命令或复制到日志。Base64 是编码，必须像私钥一样保密。密钥库与密码的离线副本请分开保管，GitHub 无法导出已保存的 Secret。
 
-有构建相关变更推送到 main 时，`MoPulse ARM64` 工作流会自动运行，也可通过 Actions 在 main 手动运行。工作流运行单元测试、Lint 和 R8，验证正式证书与 16 KB 对齐后，只上传签名 APK 为构建产物。发布者核对版本后再更新 `releases/` 和 README。限制 main 写入权限，合入前应审核工作流与签名脚本。
+有构建相关变更推送到 main 时，`MoPulse ARM64` 工作流会自动运行，也可通过 Actions 在 main 手动运行。工作流运行单元测试、Lint 和 R8，验证正式证书与 16 KB 对齐后，只上传签名 APK 为构建产物。缺少任一 Secret 时，工作流会发出警告并跳过签名和上传。发布者核对版本后再更新 `releases/` 和 README。限制 main 写入权限，合入前应审核工作流与签名脚本。
 
 ## 本地发布
 
