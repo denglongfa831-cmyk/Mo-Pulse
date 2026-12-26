@@ -21,29 +21,39 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.roundToInt
 
 internal data class ScreenOptions(val resolution: Int = 3, val fps: Int = 60, val seconds: Long = 0) {
-    fun save(context: Context) {
-        context.getSharedPreferences("screen_video", 0).edit()
+    fun save(context: Context, replay: Boolean = false) {
+        context.getSharedPreferences(if (replay) "screen_replay" else "screen_video", 0).edit()
             .putInt("resolution", resolution).putInt("fps", fps).putLong("limit", seconds).apply()
     }
 
     companion object {
         val rates = listOf(30, 60, 90, 120, 0)
-        fun read(context: Context) = with(context.getSharedPreferences("screen_video", 0)) {
+        val windows = listOf(15L, 30L, 60L, 120L)
+        fun read(context: Context, replay: Boolean = false) = with(context.getSharedPreferences(if (replay) "screen_replay" else "screen_video", 0)) {
             ScreenOptions(getInt("resolution", 3).coerceIn(1, 4),
-                getInt("fps", 60).takeIf { it in rates } ?: 60, getLong("limit", 0).coerceAtLeast(0))
+                getInt("fps", 60).takeIf { it in rates } ?: 60,
+                if (replay) getLong("limit", 60).takeIf { it in windows } ?: 60
+                else getLong("limit", 0).coerceAtLeast(0))
         }
     }
 }
 
-internal enum class Phase { Idle, Starting, Recording, Paused, Saving }
+internal enum class Phase { Idle, Starting, Recording, Paused, Saving, Replay }
 internal data class VideoState(val phase: Phase = Phase.Idle, val seconds: Long = 0) {
     val active get() = phase == Phase.Recording || phase == Phase.Paused
-    val subtitle get() = if (phase == Phase.Idle) "" else elapsedLabel(seconds)
+    val subtitle get() = when (phase) {
+        Phase.Idle -> ""
+        Phase.Replay -> "高能回放待命中"
+        else -> elapsedLabel(seconds)
+    }
     val action get() = if (phase == Phase.Paused) "继续录制" else "暂停录制"
 }
 
 internal val videoState = MutableStateFlow(VideoState())
 internal const val NOTICE_ID = 3091
+internal const val START_REPLAY = "replay.start"
+internal const val SAVE_REPLAY = "replay.save"
+internal const val STOP_REPLAY = "replay.stop"
 internal const val SAVE_VIDEO = "video.save"
 internal const val PAUSE_VIDEO = "video.pause"
 internal const val RESUME_VIDEO = "video.resume"
@@ -72,6 +82,15 @@ internal fun Context.pulseNotification(monitoring: Boolean): Notification {
         builder.addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?,
             if (state.active) state.action else "录屏", control).build())
     }
+    if (state.phase == Phase.Idle || state.phase == Phase.Replay) {
+        val ready = state.phase == Phase.Replay
+        val replayAction = if (ready) PendingIntent.getService(this, 3103,
+            Intent(this, ScreenService::class.java).setAction(SAVE_REPLAY), PendingIntent.FLAG_IMMUTABLE)
+        else PendingIntent.getActivity(this, 3102, Intent(this, com.moqiu.monex.pulse.ui.ReplayConsent::class.java)
+            .setAction(START_REPLAY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+        builder.addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?,
+            if (ready) "保存回放" else "高能回放", replayAction).build())
+    }
     return builder.build()
 }
 
@@ -82,6 +101,8 @@ class ScreenService : Service() {
     private var session: RecordingSession? = null
     private var limitMs = 0L
     private var begun = false
+    private var standby = false
+    private var replay: ReplayOutput? = null
 
     override fun onBind(intent: Intent?) = null
 
@@ -101,7 +122,8 @@ class ScreenService : Service() {
                 videoState.value = VideoState(Phase.Starting)
                 startForeground(NOTICE_ID, pulseNotification(MonitorRuntime.state.value.running),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-                val options = ScreenOptions.read(this)
+                standby = intent?.action == START_REPLAY
+                val options = ScreenOptions.read(this, standby)
                 val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
                 val bounds = createDisplayContext(display)
                     .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION, null)
@@ -110,7 +132,10 @@ class ScreenService : Service() {
                 val target = if (options.fps == 0) max else minOf(options.fps, max)
                 val config = EncoderSettings(bounds.width(), bounds.height(), options.resolution, target,
                     checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-                limitMs = options.seconds * 1000
+                if (standby) {
+                    ReplayOutput.recover(this)
+                    replay = ReplayOutput(this, options.seconds)
+                } else limitMs = options.seconds * 1000
                 queue.post { begin(grant, config) }
             } catch (e: Exception) {
                 finish("无法启动录屏，请重新授权")
@@ -118,6 +143,13 @@ class ScreenService : Service() {
         } else if (!begun) stopSelf(startId)
         else queue.post {
             val current = session ?: return@post
+            if (standby) {
+                when (intent?.action) {
+                    SAVE_REPLAY -> replay?.save()
+                    STOP_REPLAY -> stopVideo()
+                }
+                return@post
+            }
             when (intent?.action) {
                 SAVE_VIDEO -> stopVideo()
                 PAUSE_VIDEO -> { current.pause(); tick.run() }
@@ -131,11 +163,11 @@ class ScreenService : Service() {
         try {
             val projection = requireNotNull(getSystemService(MediaProjectionManager::class.java)
                 .getMediaProjection(Activity.RESULT_OK, data))
-            val current = RecordingSession(this, projection, config)
+            val current = RecordingSession(this, projection, config, replay)
             session = current
             current.setListener { queue.post { stopVideo() } }
             current.start()
-            tick.run()
+            if (standby) publish(VideoState(Phase.Replay)) else tick.run()
         } catch (e: Exception) {
             android.util.Log.e("MoPulse", "Screen capture failed", e)
             session?.stop()
@@ -169,6 +201,11 @@ class ScreenService : Service() {
         val current = session ?: return
         session = null
         queue.removeCallbacks(tick)
+        if (standby) {
+            current.stop()
+            main.post { finish(if (replay?.failed == true) "回放缓存失败，请检查存储空间" else "高能回放已关闭") }
+            return
+        }
         publish(VideoState(Phase.Saving, current.activeDurationMs / 1000))
         current.stop()
         main.post { finish(if (current.outputUri == null) "未能保存录屏" else "录屏已保存至相册") }
@@ -178,6 +215,15 @@ class ScreenService : Service() {
         if (!begun) return
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         stopSelf()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (standby && rootIntent?.component?.className !in listOf(ScreenDialog::class.java.name,
+                com.moqiu.monex.pulse.ui.ReplayConsent::class.java.name)) {
+            replay?.cancel()
+            queue.post { stopVideo() }
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

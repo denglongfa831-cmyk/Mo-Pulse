@@ -1,0 +1,120 @@
+package com.moqiu.monex.pulse.recording
+
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore.Video.Media
+import android.widget.Toast
+import java.io.Closeable
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+internal class ReplayOutput(context: Context, seconds: Long) : Closeable {
+    private val app = context.applicationContext
+    private val ring = ReplayRing(app.cacheDir, seconds)
+    @Volatile var videoFormat: MediaFormat? = null
+    @Volatile var audioFormat: MediaFormat? = null
+    @Volatile var failed = false
+    @Volatile private var cancelled = false
+
+    fun write(video: Boolean, data: ByteBuffer, info: MediaCodec.BufferInfo) {
+        ring.append(data, info.presentationTimeUs, video, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
+    }
+
+    private fun toast(message: String) = app.mainExecutor.execute {
+        Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+    }
+
+    fun save() {
+        if (inFlight.get() >= 3) return toast("回放保存中，请稍后再试")
+        val video = videoFormat ?: return toast("回放缓冲中")
+        val clip = ring.snapshot() ?: return toast("回放缓冲中")
+        val audio = audioFormat?.takeIf { clip.frames.any { frame -> !frame.video } }
+        inFlight.incrementAndGet()
+        exports.execute {
+            try {
+                clip.use { if (!cancelled) publish(it, video, audio) }
+                if (!cancelled) toast("回放已保存至相册")
+            } catch (e: Exception) {
+                android.util.Log.w("MoPulse", "Replay export failed", e)
+                if (!cancelled) toast("回放保存失败，请检查存储空间")
+            } finally {
+                inFlight.decrementAndGet()
+            }
+        }
+    }
+
+    private fun publish(clip: ReplayRing.Clip, video: MediaFormat, audio: MediaFormat?) {
+        if (Environment.getExternalStorageDirectory().usableSpace < clip.frames.sumOf { it.size.toLong() } +
+            (32L shl 20)) throw IOException("Low storage")
+        val resolver = app.contentResolver
+        val values = ContentValues().apply {
+            put(Media.DISPLAY_NAME, "MoPulse_Replay_${System.currentTimeMillis()}.mp4")
+            put(Media.MIME_TYPE, "video/mp4")
+            put(Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/MoPulse")
+            put(Media.IS_PENDING, 1)
+        }
+        val pending = app.getSharedPreferences("replay_pending", 0)
+        val uri = checkNotNull(resolver.insert(Media.EXTERNAL_CONTENT_URI, values))
+        try {
+            check(pending.edit().putString("uri", uri.toString()).commit())
+            checkNotNull(resolver.openFileDescriptor(uri, "rw")).use { fd ->
+                val muxer = MediaMuxer(fd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                try {
+                    val v = muxer.addTrack(video)
+                    val a = audio?.let { muxer.addTrack(it) }
+                    muxer.start()
+                    val data = ByteBuffer.allocateDirect(clip.frames.maxOf { it.size })
+                    val info = MediaCodec.BufferInfo()
+                    for (frame in clip.frames) {
+                        if (cancelled) throw IOException("Task removed")
+                        val track = if (frame.video) v else a ?: continue
+                        frame.read(data)
+                        info.set(0, frame.size, frame.pts - clip.origin,
+                            if (frame.key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                        muxer.writeSampleData(track, data, info)
+                    }
+                    muxer.stop()
+                } finally {
+                    muxer.release()
+                }
+            }
+            values.clear()
+            values.put(Media.IS_PENDING, 0)
+            check(!cancelled && resolver.update(uri, values, null, null) == 1)
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            throw e
+        } finally {
+            pending.edit().remove("uri").apply()
+        }
+    }
+
+    fun cancel() { cancelled = true }
+    override fun close() = ring.close()
+
+    companion object {
+        // Serialize pending-row recovery and exports across successive sessions.
+        private val exports = Executors.newSingleThreadExecutor()
+        private val inFlight = AtomicInteger()
+
+        fun recover(context: Context) {
+            val app = context.applicationContext
+            exports.execute {
+                runCatching {
+                    val pending = app.getSharedPreferences("replay_pending", 0)
+                    val uri = pending.getString("uri", null) ?: return@execute
+                    app.contentResolver.delete(Uri.parse(uri),
+                        "${Media.IS_PENDING}=1 AND ${Media.OWNER_PACKAGE_NAME}=?", arrayOf(app.packageName))
+                    pending.edit().remove("uri").apply()
+                }
+            }
+        }
+    }
+}

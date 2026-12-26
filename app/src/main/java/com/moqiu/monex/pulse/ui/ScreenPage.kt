@@ -70,6 +70,7 @@ internal fun ScreenPage(close: (() -> Unit)? = null) {
             return
         }
         Panel {
+            if (close == null) Txt("普通录屏", Type.Section)
             Txt("分辨率", Type.Label)
             DisplaySegmentedTrack(listOf("原画", "2K", "1080P", "720P"), options.resolution - 1, true) {
                 options.copy(resolution = it + 1).save(context)
@@ -94,12 +95,19 @@ internal fun ScreenPage(close: (() -> Unit)? = null) {
         Panel {
             LabelRow {
                 Txt(when (state.phase) {
+                    Phase.Replay -> "高能回放"
                     Phase.Starting -> "正在准备"
                     Phase.Paused -> "已暂停"
                     Phase.Saving -> "正在保存"
                     else -> "录制中"
                 }, Type.Section)
                 Txt(state.subtitle, Type.Section)
+            }
+            if (state.phase == Phase.Replay && close != null) {
+                Action("关闭高能回放", Modifier.fillMaxWidth()) {
+                    context.controlVideo(STOP_REPLAY)
+                    close()
+                }
             }
             if (state.active) {
                 Action(state.action, Modifier.fillMaxWidth()) {
@@ -111,6 +119,68 @@ internal fun ScreenPage(close: (() -> Unit)? = null) {
                 }
             }
         }
+    }
+    if (close == null) ReplaySettings()
+}
+
+@Composable
+private fun ReplaySettings() {
+    val context = LocalContext.current
+    var options by remember { mutableStateOf(ScreenOptions.read(context, replay = true)) }
+    fun update(value: ScreenOptions) {
+        options = value
+        value.save(context, replay = true)
+    }
+    Panel {
+        Txt("高能回放", Type.Section)
+        Txt("分辨率", Type.Label)
+        DisplaySegmentedTrack(listOf("原画", "2K", "1080P", "720P"), options.resolution - 1, true) {
+            update(options.copy(resolution = it + 1))
+        }
+        DisplayDivider()
+        Txt("目标帧率", Type.Label)
+        DisplaySegmentedTrack(listOf("30", "60", "90", "120", "DYN"), ScreenOptions.rates.indexOf(options.fps), true) {
+            update(options.copy(fps = ScreenOptions.rates[it]))
+        }
+        DisplayDivider()
+        Txt("回录时长", Type.Label)
+        DisplaySegmentedTrack(listOf("15秒", "30秒", "1分钟", "2分钟"), ScreenOptions.windows.indexOf(options.seconds), true) {
+            update(options.copy(seconds = ScreenOptions.windows[it]))
+        }
+    }
+}
+
+// Notification-only consent host. Never compose the normal recording editor.
+class ReplayConsent : ComponentActivity() {
+    private val projection = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val grant = result.data
+        if (result.resultCode == Activity.RESULT_OK && grant != null && videoState.value.phase == Phase.Idle) {
+            runCatching {
+                startForegroundService(Intent(this, ScreenService::class.java)
+                    .setAction(START_REPLAY).putExtra("projection", grant))
+            }.onFailure { Toast.makeText(this, "系统拒绝启动回放", Toast.LENGTH_SHORT).show() }
+        }
+        finish()
+    }
+
+    private fun consent() {
+        runCatching {
+            projection.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
+        }.onFailure {
+            Toast.makeText(this, "无法请求录屏授权", Toast.LENGTH_SHORT).show()
+            finish()
+        }
+    }
+
+    private val audio = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) Toast.makeText(this, "未授权内录，仅录制画面", Toast.LENGTH_SHORT).show()
+        consent()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (videoState.value.phase != Phase.Idle) finish()
+        else if (savedInstanceState == null) audio.launch(Manifest.permission.RECORD_AUDIO)
     }
 }
 

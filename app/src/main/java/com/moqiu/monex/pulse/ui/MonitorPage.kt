@@ -23,7 +23,10 @@ internal fun MonitorPage(
     onDetails: () -> Unit,
     actualHz: Float?, onSmart: () -> Unit,
 ) {
-    if (com.moqiu.monex.pulse.recording.videoState.collectAsState().value.active) {
+    val video = com.moqiu.monex.pulse.recording.videoState.collectAsState().value
+    if (video.phase == com.moqiu.monex.pulse.recording.Phase.Replay) {
+        Caption("高能回放待命中，录制可能影响帧率数据")
+    } else if (video.active) {
         Caption("录屏可能影响帧率数据")
     }
     if (mode == WorkMode.Normal || !verified) {

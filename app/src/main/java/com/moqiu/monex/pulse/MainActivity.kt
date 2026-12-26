@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        com.moqiu.monex.pulse.recording.ReplayOutput.recover(this)
         val session = DisplaySession.get(this)
         preferences = session.preferences
         permissions = session.permissions

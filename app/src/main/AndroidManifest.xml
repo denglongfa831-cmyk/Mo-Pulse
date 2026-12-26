@@ -30,6 +30,9 @@
         android:theme="@style/Theme.Pulse">
         <service android:name=".recording.ScreenService" android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+        <activity android:name=".ui.ReplayConsent" android:exported="false"
+            android:theme="@style/Theme.Pulse.Recording" android:excludeFromRecents="true"
+            android:taskAffinity="${applicationId}.replay" android:launchMode="singleTop" />
         <activity android:name=".ui.ScreenDialog" android:exported="false"
             android:theme="@style/Theme.Pulse.Recording" android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.recording"

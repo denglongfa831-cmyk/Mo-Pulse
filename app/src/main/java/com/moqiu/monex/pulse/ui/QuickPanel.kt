@@ -102,6 +102,12 @@ internal fun QuickPanel(
                                     shape = Pill, onClick = dismiss) { Icon(Glyph.Close, Modifier.size(17.dp)) }
                             }
                             val video by videoState.collectAsState()
+                            if (video.phase == Phase.Replay) {
+                                QuickKey("关闭高能回放", Modifier.fillMaxWidth(), active = true) {
+                                    view.context.controlVideo(STOP_REPLAY)
+                                    dismiss()
+                                }
+                            }
                             if (video.active) {
                                 QuickKey("停止录制并保存", Modifier.fillMaxWidth(), active = true) {
                                     view.context.controlVideo(SAVE_VIDEO)
