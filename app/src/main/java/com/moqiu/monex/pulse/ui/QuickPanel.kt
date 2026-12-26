@@ -103,6 +103,25 @@ internal fun QuickPanel(
                             }
                             val video by videoState.collectAsState()
                             if (video.phase == Phase.Replay) {
+                                QuickKey("开始普通录屏", Modifier.fillMaxWidth()) {
+                                    view.context.controlVideo(START_VIDEO)
+                                    dismiss()
+                                }
+                            }
+                            if (video.active && !video.replay) {
+                                QuickKey("开启高能回放", Modifier.fillMaxWidth()) {
+                                    view.context.startActivity(android.content.Intent(view.context, ReplayConsent::class.java)
+                                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    dismiss()
+                                }
+                            }
+                            if (video.active && video.replay) {
+                                QuickKey("取消录制", Modifier.fillMaxWidth()) {
+                                    view.context.controlVideo(CANCEL_VIDEO)
+                                    dismiss()
+                                }
+                            }
+                            if (video.replay) {
                                 QuickKey("关闭高能回放", Modifier.fillMaxWidth(), active = true) {
                                     view.context.controlVideo(STOP_REPLAY)
                                     dismiss()

@@ -103,10 +103,28 @@ internal fun ScreenPage(close: (() -> Unit)? = null) {
                 }, Type.Section)
                 Txt(state.subtitle, Type.Section)
             }
-            if (state.phase == Phase.Replay && close != null) {
+            if (state.phase == Phase.Replay) {
+                Action("开始普通录屏", Modifier.fillMaxWidth(), prominent = true) {
+                    context.controlVideo(START_VIDEO)
+                    close?.invoke()
+                }
+            }
+            if (state.replay) {
                 Action("关闭高能回放", Modifier.fillMaxWidth()) {
                     context.controlVideo(STOP_REPLAY)
-                    close()
+                    close?.invoke()
+                }
+            }
+            if (state.active && !state.replay) {
+                Action("开启高能回放", Modifier.fillMaxWidth()) {
+                    context.startActivity(Intent(context, ReplayConsent::class.java))
+                    close?.invoke()
+                }
+            }
+            if (state.active && state.replay) {
+                Action("取消录制", Modifier.fillMaxWidth()) {
+                    context.controlVideo(CANCEL_VIDEO)
+                    close?.invoke()
                 }
             }
             if (state.active) {
@@ -179,7 +197,15 @@ class ReplayConsent : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (videoState.value.phase != Phase.Idle) finish()
+        if (needsUsageAccess()) {
+            Toast.makeText(this, "请允许使用情况访问以识别前台游戏，再开启回放", Toast.LENGTH_LONG).show()
+            runCatching { startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS,
+                android.net.Uri.parse("package:$packageName"))) }
+            finish()
+        } else if (videoState.value.active) {
+            if (!videoState.value.replay) controlVideo(START_REPLAY)
+            finish()
+        } else if (videoState.value.phase != Phase.Idle) finish()
         else if (savedInstanceState == null) audio.launch(Manifest.permission.RECORD_AUDIO)
     }
 }

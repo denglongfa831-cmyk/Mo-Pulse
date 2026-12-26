@@ -39,7 +39,7 @@ internal data class ScreenOptions(val resolution: Int = 3, val fps: Int = 60, va
 }
 
 internal enum class Phase { Idle, Starting, Recording, Paused, Saving, Replay }
-internal data class VideoState(val phase: Phase = Phase.Idle, val seconds: Long = 0) {
+internal data class VideoState(val phase: Phase = Phase.Idle, val seconds: Long = 0, val replay: Boolean = phase == Phase.Replay) {
     val active get() = phase == Phase.Recording || phase == Phase.Paused
     val subtitle get() = when (phase) {
         Phase.Idle -> ""
@@ -51,6 +51,7 @@ internal data class VideoState(val phase: Phase = Phase.Idle, val seconds: Long 
 
 internal val videoState = MutableStateFlow(VideoState())
 internal const val NOTICE_ID = 3091
+internal const val START_VIDEO = "video.start"
 internal const val START_REPLAY = "replay.start"
 internal const val SAVE_REPLAY = "replay.save"
 internal const val STOP_REPLAY = "replay.stop"
@@ -77,6 +78,9 @@ internal val Phase.noticeButtons get() = when (this) {
     Phase.Replay -> NoticeButton.Save to NoticeButton.Close
     Phase.Idle, Phase.Starting, Phase.Saving -> NoticeButton.Record to NoticeButton.Replay
 }
+
+internal val VideoState.buttons get() = if (active && replay)
+    phase.noticeButtons.first to NoticeButton.Save else phase.noticeButtons
 
 internal fun Context.controlVideo(action: String) {
     startService(Intent(this, ScreenService::class.java).setAction(action))
@@ -107,7 +111,7 @@ internal fun Context.pulseNotification(monitoring: Boolean): Notification {
         builder.addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?,
             button.label, target).build())
     }
-    val (left, right) = state.phase.noticeButtons
+    val (left, right) = state.buttons
     addButton(left)
     addButton(right)
     return builder.build()
@@ -120,8 +124,84 @@ class ScreenService : Service() {
     private var session: RecordingSession? = null
     private var limitMs = 0L
     private var begun = false
-    private var standby = false
     private var replay: ReplayOutput? = null
+    private var replayFps = 0
+    private var watch: GameWatch? = null
+    private var lastFocus = 0L
+    private var game = false
+    private var movie = false
+    private var paused = false
+    private var started = 0L
+    private var elapsed = 0L
+    private val power by lazy { getSystemService(PowerManager::class.java) }
+    private val unlocked get() = power.isInteractive && !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+    private val heat = ThermalPolicy()
+    private var battery: Int? = null
+    private var status = 0
+    private val thermal = PowerManager.OnThermalStatusChangedListener { value ->
+        queue.post { status = value; adjust() }
+    }
+    private val events = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            queue.post {
+                if (intent.action == Intent.ACTION_BATTERY_CHANGED) {
+                    battery = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
+                    adjust()
+                } else {
+                    lastFocus = SystemClock.elapsedRealtimeNanos()
+                    game = false
+                    route()
+                }
+            }
+        }
+    }
+    private val cool = Runnable { adjust() }
+
+    private fun adjust() {
+        val current = session ?: return
+        queue.removeCallbacks(cool)
+        val level = heat.update(status, battery, SystemClock.elapsedRealtime())
+        current.adapt(level, if (movie && !paused) -1 else replayFps)
+        if (level > 0) queue.postDelayed(cool, 30_000)
+    }
+
+    private val stale = Runnable { game = false; route() }
+
+    private fun route() {
+        val current = session ?: return
+        val visible = unlocked
+        val record = movie && !paused && visible
+        val cache = replay != null && game && visible
+        if (record && started == 0L) started = SystemClock.elapsedRealtime()
+        if (!record && started != 0L) {
+            elapsed += SystemClock.elapsedRealtime() - started
+            started = 0
+        }
+        runCatching { current.route(record, cache) }.onFailure { end("录屏连接已断开") }
+    }
+
+    private fun watchGame() {
+        val owner = replay ?: return
+        lastFocus = SystemClock.elapsedRealtimeNanos()
+        watch = GameWatch(applicationContext) { active, at ->
+            queue.post {
+                if (owner !== replay || at <= lastFocus || SystemClock.elapsedRealtimeNanos() - at > 2_500_000_000L)
+                    return@post
+                lastFocus = at
+                queue.removeCallbacks(stale)
+                queue.postDelayed(stale, 2500)
+                game = active
+                route()
+            }
+        }.also { it.start() }
+    }
+
+    private fun createReplay(): ReplayOutput {
+        ReplayOutput.recover(this)
+        val options = ScreenOptions.read(this, true)
+        replayFps = options.fps
+        return ReplayOutput(this, options.seconds)
+    }
 
     override fun onBind(intent: Intent?) = null
 
@@ -129,6 +209,13 @@ class ScreenService : Service() {
         super.onCreate()
         worker.start()
         queue = Handler(worker.looper)
+        registerReceiver(events, android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+        }, RECEIVER_NOT_EXPORTED)
+        power.addThermalStatusListener(thermal)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -141,7 +228,7 @@ class ScreenService : Service() {
                 videoState.value = VideoState(Phase.Starting)
                 startForeground(NOTICE_ID, pulseNotification(MonitorRuntime.state.value.running),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-                standby = intent?.action == START_REPLAY
+                val standby = intent?.action == START_REPLAY
                 val options = ScreenOptions.read(this, standby)
                 val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
                 val bounds = createDisplayContext(display)
@@ -151,30 +238,40 @@ class ScreenService : Service() {
                 val target = if (options.fps == 0) max else minOf(options.fps, max)
                 val config = EncoderSettings(bounds.width(), bounds.height(), options.resolution, target,
                     checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-                if (standby) {
-                    ReplayOutput.recover(this)
-                    replay = ReplayOutput(this, options.seconds)
-                } else limitMs = options.seconds * 1000
-                queue.post { begin(grant, config) }
+                queue.post {
+                    movie = !standby
+                    if (standby) replay = createReplay() else limitMs = options.seconds * 1000
+                    begin(grant, config)
+                }
             } catch (e: Exception) {
                 finish("无法启动录屏，请重新授权")
             }
         } else if (!begun) stopSelf(startId)
         else queue.post {
             val current = session ?: return@post
-            if (standby) {
-                when (intent?.action) {
-                    SAVE_REPLAY -> replay?.save()
-                    STOP_REPLAY -> stopVideo()
-                }
-                return@post
-            }
             when (intent?.action) {
-                SAVE_VIDEO -> stopVideo()
-                CANCEL_VIDEO -> stopVideo(discard = true)
-                PAUSE_VIDEO -> { current.pause(); tick.run() }
-                RESUME_VIDEO -> { current.resume(); tick.run() }
+                SAVE_REPLAY -> return@post replay?.save() ?: Unit
+                START_REPLAY -> if (replay == null) {
+                    replay = createReplay()
+                    current.setReplay(replay)
+                    watchGame()
+                }
+                STOP_REPLAY -> return@post closeReplay()
+                START_VIDEO -> if (!movie) {
+                    try { current.startMovie() } catch (_: Exception) {
+                        message("无法创建录屏，请检查存储空间")
+                        return@post
+                    }
+                    limitMs = ScreenOptions.read(this).seconds * 1000
+                    elapsed = 0
+                    movie = true
+                    paused = false
+                }
+                SAVE_VIDEO, CANCEL_VIDEO -> return@post stopMovie(intent.action == CANCEL_VIDEO)
+                PAUSE_VIDEO -> if (movie) paused = true
+                RESUME_VIDEO -> if (movie) paused = false
             }
+            refresh()
         }
         return START_NOT_STICKY
     }
@@ -185,9 +282,11 @@ class ScreenService : Service() {
                 .getMediaProjection(Activity.RESULT_OK, data))
             val current = RecordingSession(this, projection, config, replay)
             session = current
-            current.setListener { queue.post { stopVideo() } }
+            current.setListener { queue.post { end("系统已结束屏幕共享") } }
+            current.setFailureHandlers({ stopMovie(true, "录屏写入失败") }, { closeReplay("回放缓存失败，请检查存储空间") })
             current.start()
-            if (standby) publish(VideoState(Phase.Replay)) else tick.run()
+            if (replay != null) watchGame()
+            refresh()
         } catch (e: Exception) {
             android.util.Log.e("MoPulse", "Screen capture failed", e)
             session?.stop()
@@ -196,15 +295,21 @@ class ScreenService : Service() {
         }
     }
 
-    // All session transitions and the time limit share one worker and one monotonic clock.
+    private fun refresh() {
+        route()
+        adjust()
+        tick.run()
+    }
+
     private val tick = object : Runnable {
         override fun run() {
             queue.removeCallbacks(this)
-            val current = session ?: return
-            val ms = current.activeDurationMs.coerceAtLeast(0)
-            if (limitMs > 0 && ms >= limitMs) return stopVideo()
-            publish(VideoState(if (current.isPaused) Phase.Paused else Phase.Recording, ms / 1000))
-            if (!current.isPaused) queue.postDelayed(this, 1000 - ms % 1000)
+            if (session == null) return
+            if (!movie) return publish(VideoState(Phase.Replay))
+            val ms = elapsed + if (started == 0L) 0 else SystemClock.elapsedRealtime() - started
+            if (limitMs > 0 && ms >= limitMs) return stopMovie()
+            publish(VideoState(if (paused) Phase.Paused else Phase.Recording, ms / 1000, replay != null))
+            if (!paused) queue.postDelayed(this, 1000 - ms % 1000)
         }
     }
 
@@ -217,31 +322,48 @@ class ScreenService : Service() {
         }
     }
 
-    private fun stopVideo(discard: Boolean = false) {
+    private fun message(text: String) {
+        main.post { Toast.makeText(this, text, Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun stopMovie(discard: Boolean = false, error: String? = null) {
+        val current = session ?: return
+        if (!movie) return
+        if (replay == null && !discard) return end()
+        movie = false
+        route()
+        val saved = current.finishMovie(discard)
+        val text = error ?: when {
+            discard -> "已取消录制"
+            saved -> "录屏已保存至相册"
+            else -> "未能保存录屏"
+        }
+        if (replay == null) end(text) else { message(text); refresh() }
+    }
+
+    private fun closeReplay(text: String = "高能回放已关闭") {
+        if (replay == null) return
+        if (!movie) return end(text)
+        watch?.stop()
+        watch = null
+        game = false
+        replay = null
+        session?.setReplay(null)
+        message(text)
+        refresh()
+    }
+
+    private fun end(reason: String? = null) {
         val current = session ?: return
         session = null
+        watch?.stop()
+        watch = null
+        replay = null
         queue.removeCallbacks(tick)
-        if (standby) {
-            current.stop()
-            main.post { finish(if (replay?.failed == true) "回放缓存失败，请检查存储空间" else "高能回放已关闭") }
-            return
-        }
-        publish(VideoState(Phase.Saving, current.activeDurationMs / 1000))
-        // Remove only this session's pending row before stop() can publish it.
-        val pending = if (discard) current.outputUri else null
-        val removed = pending != null && runCatching {
-            contentResolver.delete(pending, "is_pending=1", null) == 1
-        }.getOrDefault(false)
+        if (movie) publish(VideoState(Phase.Saving))
         current.stop()
-        if (discard) {
-            val saved = current.outputUri
-            val cancelled = removed || saved == null || runCatching {
-                contentResolver.delete(saved, null, null) == 1
-            }.getOrDefault(false)
-            main.post { finish(if (cancelled) "已取消录制" else "录制已结束，视频删除失败") }
-            return
-        }
-        main.post { finish(if (current.outputUri == null) "未能保存录屏" else "录屏已保存至相册") }
+        val result = if (!movie) null else if (current.outputUri != null) "录屏已保存至相册" else "未能保存录屏"
+        main.post { finish(listOfNotNull(reason, result).joinToString(" · ")) }
     }
 
     private fun finish(message: String) {
@@ -251,16 +373,17 @@ class ScreenService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (standby && rootIntent?.component?.className !in listOf(ScreenDialog::class.java.name,
+        if (rootIntent?.component?.className !in listOf(ScreenDialog::class.java.name,
                 com.moqiu.monex.pulse.ui.ReplayConsent::class.java.name)) {
-            replay?.cancel()
-            queue.post { stopVideo() }
+            queue.post { replay?.cancel(); closeReplay() }
         }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
-        queue.post { session?.stop(); session = null }
+        unregisterReceiver(events)
+        power.removeThermalStatusListener(thermal)
+        queue.post { watch?.stop(); session?.stop(); session = null }
         worker.quitSafely()
         if (begun) {
             begun = false

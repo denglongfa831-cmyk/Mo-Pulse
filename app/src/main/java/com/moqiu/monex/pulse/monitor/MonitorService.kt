@@ -228,6 +228,7 @@ class MonitorService : Service() {
     }
 
     private fun receiveFocus(capture: CaptureState, view: ForegroundSnapshot?, at: Long, name: String?) {
+        ReplayFocus.observer?.invoke(view, at)
         // Database work is serialized by the recorder and never stalls the live frame reader.
         scope.launch {
             panelApp = view?.takeIf { it.shadeFocused(packageName) }
