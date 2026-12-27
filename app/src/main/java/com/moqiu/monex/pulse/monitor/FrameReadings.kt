@@ -1,8 +1,5 @@
 package com.moqiu.monex.pulse.monitor
 
-import kotlin.math.ceil
-import kotlin.math.max
-
 internal data class ForegroundApp(val packageName: String, val activity: String, val task: Int?)
 
 private val topRecord = Regex(
@@ -105,7 +102,7 @@ internal fun uiPresentTimes(output: String, target: ForegroundApp, nowNs: Long, 
             line.startsWith("Flags,") -> index = line.split(',').indexOf("DisplayPresentTime")
             ownedWindow && index > 0 && line.startsWith("0,") -> {
                 val time = line.split(',').getOrNull(index)?.toLongOrNull() ?: continue
-                if (time > 0 && (time == anchor || time in (nowNs - 15_000_000_000)..(nowNs + 100_000_000))) {
+                if (time > 0 && (time == anchor || time in (nowNs - 15_000_000_000)..(nowNs))) {
                     windows.getOrPut(window) { mutableListOf() }.add(time)
                 }
             }
@@ -139,9 +136,11 @@ internal data class FramePulse(
 )
 
 internal class FrameAccumulator {
-    private val recent = ArrayDeque<Float>()
-    private val window = ArrayDeque<Float>()
-    private val windowTimes = ArrayDeque<Long>()
+    private val recent by lazy(LazyThreadSafetyMode.NONE) { FrameHistory() }
+    private val window = FloatArray(MAX_BATCH)
+    private val windowTimes = LongArray(MAX_BATCH)
+    private var pending = 0
+    private var head = 0
     private val events = ArrayDeque<StutterEvent>()
     private var closedLoop = false
     private var last = 0L
@@ -153,11 +152,12 @@ internal class FrameAccumulator {
     private var liveFps: Double? = null
     private var liveMs: Float? = null
     private var gap = false
-    private var softThreshold = 50f
-    val hasPending get() = window.isNotEmpty()
+    val hasPending get() = pending > 0
+
+    val readyForFirst get() = count == pending.toLong() && pending >= 6
 
     fun seed(times: List<Long>) {
-        last = times.lastOrNull() ?: 0
+        last = times.lastOrNull()?.takeIf { it in 1 until Long.MAX_VALUE } ?: 0
         closedLoop = false
     }
 
@@ -174,14 +174,13 @@ internal class FrameAccumulator {
         if (times.isEmpty()) return
         if (last == 0L) { seed(times); return }
         // If no previous time survived in a full FrameTracker buffer, the missing intervals are unknown.
-        if (times.size >= 126 && times.first() > last) {
+        if (times.size >= 126 && times.first() > last && times.first() != Long.MAX_VALUE) {
             last = times.first()
-            closedLoop = false
-            clearWindow()
+            closedLoop = true
             gap = true
         }
         for (now in times) {
-            if (now <= last) continue
+            if (now <= last || now == Long.MAX_VALUE) continue
             val ms = (now - last) / 1_000_000f
             last = now
             if (ms <= 0f) {
@@ -192,17 +191,22 @@ internal class FrameAccumulator {
             }
             // The first new event after discovery establishes the start of an observed interval.
             if (!closedLoop) { closedLoop = true; continue }
-            if (recent.size == MAX_INTERVALS) recent.removeFirst()
-            recent.addLast(ms)
-            if (window.size == MAX_BATCH) { window.removeFirst(); windowTimes.removeFirst(); gap = true }
-            windowTimes.addLast(now)
-            window.addLast(ms)
+            recent.append(ms)
+            if (pending == MAX_BATCH) {
+                if (events.firstOrNull()?.presentedAtMonotonicNs == windowTimes[head]) events.removeFirst()
+                head = (head + 1) % MAX_BATCH
+                pending--
+                gap = true
+            }
+            val slot = (head + pending++) % MAX_BATCH
+            windowTimes[slot] = now
+            window[slot] = ms
             sum += ms
             count++
-            if (ms >= softThreshold) {
+            if (ms >= STUTTER_MS) {
                 stutterCount++
                 if (events.size == MAX_BATCH) events.removeFirst()
-                events.addLast(StutterEvent(now, ms, softThreshold))
+                events.addLast(StutterEvent(now, ms, STUTTER_MS))
             }
         }
     }
@@ -212,7 +216,7 @@ internal class FrameAccumulator {
             seed(times)
             return
         }
-        val firstNew = times.indexOfFirst { it > last }
+        val firstNew = times.indexOfFirst { it > last && it != Long.MAX_VALUE }
         if (firstNew < 0) return
         if (firstNew == 0 || times[firstNew - 1] != last) {
             // A re-created or overwritten ring cannot establish the missing inter-frame interval.
@@ -225,13 +229,16 @@ internal class FrameAccumulator {
 
     fun addWindow(times: List<Long>) {
         if (times.size < 2) return
-        last = times.first()
+        val first = times.firstOrNull { it > last && it != Long.MAX_VALUE } ?: return
+        if (last != 0L) gap = true
+        last = first
         closedLoop = true
         add(times)
     }
 
     fun tick(): Pair<FrameStats, FrameBatch> {
-        val intervals = window.toList()
+        val intervals = FloatArray(pending) { window[(head + it) % MAX_BATCH] }.asList()
+        val times = LongArray(pending) { windowTimes[(head + it) % MAX_BATCH] }.asList()
         val average = if (count > 0) sum / count else null
         val fps = if (intervals.isNotEmpty()) 1000.0 * intervals.size / intervals.sumOf(Float::toDouble) else null
         liveFps = fps
@@ -239,17 +246,9 @@ internal class FrameAccumulator {
         if (fps != null) {
             maxFps = maxOf(maxFps ?: fps, fps)
             minFps = minOf(minFps ?: fps, fps)
-            val medianWindow = recent.takeLast(120).sorted()
-            softThreshold = max(50f, (medianWindow.getOrNull(medianWindow.size / 2) ?: 0f) * 2f)
         }
-        val low = if (recent.size >= 100) {
-            val sorted = recent.toFloatArray().apply { sort() }
-            val n = ceil(sorted.size * .01).toInt()
-            var slowTime = 0.0
-            for (index in sorted.size - n until sorted.size) slowTime += sorted[index]
-            1000.0 * n / slowTime
-        } else null
-        val batch = FrameBatch(intervals, events.toList(), gap || fps == null, timestampsNs = windowTimes.toList())
+        val low = if (count >= 100) recent.slowestPercent() else null
+        val batch = FrameBatch(intervals, events.toList(), gap || fps == null, timestampsNs = times)
         clearWindow()
         events.clear()
         gap = false
@@ -258,12 +257,12 @@ internal class FrameAccumulator {
     }
 
     private fun clearWindow() {
-        window.clear()
-        windowTimes.clear()
+        head = 0
+        pending = 0
     }
 
     private companion object {
-        const val MAX_INTERVALS = 12000
+        const val STUTTER_MS = 50f // Same definition as the historical report.
         const val MAX_BATCH = 512
     }
 }

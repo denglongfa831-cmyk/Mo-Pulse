@@ -10,15 +10,22 @@ final class SampleBuffers {
     private int count, bytes;
 
     private synchronized ByteBuffer take(int capacity) {
+        int match = -1;
         for (int i = count - 1; i >= 0; i--) {
-            ByteBuffer buffer = free[i];
-            if (buffer.capacity() != capacity) continue;
-            free[i] = free[--count];
-            free[count] = null;
-            bytes -= capacity;
-            return buffer;
+            int available = free[i].capacity();
+            if (available == capacity) {
+                match = i;
+                break;
+            }
+            // Adjacent size class only. Keep large video buffers available for keyframes.
+            if (available == 2 * capacity) match = i;
         }
-        return null;
+        if (match < 0) return null;
+        ByteBuffer buffer = free[match];
+        free[match] = free[--count];
+        free[count] = null;
+        bytes -= buffer.capacity();
+        return buffer;
     }
 
     ByteBuffer copy(ByteBuffer src, int offset, int size) {

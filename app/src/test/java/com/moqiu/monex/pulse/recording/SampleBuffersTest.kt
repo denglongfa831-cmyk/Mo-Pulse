@@ -5,6 +5,19 @@ import org.junit.Test
 import java.nio.ByteBuffer
 
 class SampleBuffersTest {
+    @Test fun neighboringSizeReusesStorageWithExactPayloadLength() {
+        val pool = SampleBuffers()
+        val source = ByteBuffer.allocate(2048)
+        val large = pool.copy(source, 0, 1800)
+        pool.recycle(large)
+        val medium = pool.copy(source, 0, 975)
+        assertSame(large, medium)
+        assertEquals(975, medium.remaining())
+        pool.recycle(medium)
+        val small = pool.copy(source, 0, 480)
+        assertNotSame(large, small)
+    }
+
     @Test fun rangesAreIsolatedEvenWhenTheCodecReusesItsOutput() {
         val pool = SampleBuffers()
         val src = ByteBuffer.allocateDirect(32).apply {

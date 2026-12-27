@@ -27,7 +27,7 @@ internal class ReplayRing(
 
     // Do not export the tail between the last two focus observations.
     @Synchronized fun focus(game: Boolean): Long {
-        if (!game) {
+        if (!game && unconfirmed > 0) {
             repeat(unconfirmed) {
                 val frame = frames.removeLast()
                 bytes -= frame.size
@@ -79,7 +79,12 @@ internal class ReplayRing(
                val largest: Int, val hasAudio: Boolean) : Closeable {
         private val blocks = LinkedHashSet<Block>()
         init {
-            for (frame in frames) if (blocks.add(frame.block)) frame.block.retain()
+            var previous: Block? = null
+            for (frame in frames) {
+                if (frame.block === previous) continue
+                previous = frame.block
+                if (blocks.add(frame.block)) frame.block.retain()
+            }
         }
         // Read only contiguous, selected packets. Never bridge a discarded focus interval.
         inline fun readSamples(buffer: ByteBuffer, consume: (Frame, Int) -> Unit) {

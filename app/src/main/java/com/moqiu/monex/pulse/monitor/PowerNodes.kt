@@ -15,7 +15,7 @@ internal fun batteryNodeOutput(result: CommandResult?): String = when {
     else -> ""
 }
 
-private data class Gauge(val name: String, val values: Map<String, String>) {
+internal data class Gauge(val name: String, val values: Map<String, String>) {
     val isPack get() = values["type"] == "Battery"
     val path get() = "/sys/class/power_supply/$name"
     val status get() = when (values["status"]?.lowercase()) {
@@ -30,13 +30,13 @@ private data class Gauge(val name: String, val values: Map<String, String>) {
     fun numeric(key: String) = values[key]?.toLongOrNull()
 }
 
-private fun readGauges(output: String): List<Gauge> = output.lineSequence().take(240)
+internal fun readGauges(output: String): List<Gauge> = output.lineSequence().take(240)
     .mapNotNull { line ->
         val part = line.split('|', limit = 3)
         if (part.size != 3 || !nodeName.matches(part[0]) || !nodeName.matches(part[1])) null else part
     }.groupBy { it[0] }.map { (name, lines) -> Gauge(name, lines.associate { it[1] to it[2].trim() }) }
     .filter { it.isPack || it.values["type"] == "BMS" || it.name in knownGaugeNames }
-    .sortedByDescending(Gauge::isPack)
+    .sortedByDescending { if (it.name == "battery") 2 else if (it.isPack) 1 else 0 }
 
 internal fun describePowerNodes(output: String): String = readGauges(output).joinToString("\n") { gauge ->
     gauge.values.entries.joinToString(" ", prefix = "${gauge.path} ") { (key, raw) ->
@@ -58,8 +58,8 @@ private data class Measured(val value: Long, val path: String)
 
 internal data class ChargeCounter(val microAmpHours: Long, val source: String)
 
-internal fun readChargeCounter(output: String, api: Int?): ChargeCounter? {
-    val sysfs = readGauges(output).firstNotNullOfOrNull { gauge ->
+internal fun readChargeCounter(gauges: List<Gauge>, api: Int?): ChargeCounter? {
+    val sysfs = gauges.firstNotNullOfOrNull { gauge ->
         val charge = gauge.numeric("charge_counter")?.takeIf { it in 1..100_000_000 }
         if (gauge.isPack && gauge.present && charge != null) ChargeCounter(charge, "${gauge.path}/charge_counter") else null
     }
@@ -81,7 +81,7 @@ internal class ChargeCounterAverage {
             else -> 0
         }
         if (reading == null || direction != power.direction || source != reading.source ||
-            (points.lastOrNull()?.let { now - it.at > 5000 } == true)
+            (points.lastOrNull()?.let { now - it.at !in 1..5000 } == true)
         ) points.clear()
         direction = power.direction
         source = reading?.source
@@ -92,7 +92,7 @@ internal class ChargeCounterAverage {
         if (power.watts != null || power.voltageV == null || points.size < 3) return power
         val first = points.first()
         val elapsed = now - first.at
-        if (elapsed < 8000 || points.map { it.charge }.distinct().size < 3) return power
+        if (elapsed < 8000 || points.none { it.charge != first.charge && it.charge != reading.microAmpHours }) return power
         val microAmps = (reading.microAmpHours - first.charge) * 3_600_000.0 / elapsed
         if (abs(microAmps) !in 1000.0..50_000_000.0 || microAmps * sign <= 0) return power
         val seconds = elapsed / 1000
@@ -136,10 +136,24 @@ internal fun resolveBattery(
     nodes: String,
     present: Boolean?,
 ): PowerReading {
-    val gauges = readGauges(nodes).filter(Gauge::present)
+    return resolveBattery(apiCurrentUa, apiVoltageMv, apiTemperatureDeciC, apiStatus, readGauges(nodes), present)
+}
+
+internal fun resolveBattery(
+    apiCurrentUa: Int?,
+    apiVoltageMv: Int?,
+    apiTemperatureDeciC: Int?,
+    apiStatus: PowerDirection,
+    nodes: List<Gauge>,
+    present: Boolean?,
+): PowerReading {
+    val gauges = nodes.filter(Gauge::present)
     val pack = gauges.firstOrNull { it.isPack && it.status != PowerDirection.Unknown }
     if (present == false && pack == null) return PowerReading(reason = "系统未报告已装电池，电源节点无可佐证读数")
     val direction = apiStatus.takeUnless { it == PowerDirection.Unknown } ?: pack?.status ?: PowerDirection.Unknown
+    if (pack != null && apiStatus != PowerDirection.Unknown && pack.status != apiStatus) {
+        return PowerReading(reason = "电池节点与系统充放电状态不一致")
+    }
     val physicalFlow = direction == PowerDirection.Charging || direction == PowerDirection.Discharging
     val rootGauge = if (physicalFlow) gauges.firstNotNullOfOrNull { gauge ->
         val current = gauge.current(direction, pack?.status ?: PowerDirection.Unknown)
@@ -155,8 +169,8 @@ internal fun resolveBattery(
             ((it > 0 && direction == PowerDirection.Charging) || (it < 0 && direction == PowerDirection.Discharging))
     }?.let { Measured(it, "BatteryManager.current_now") }
     val current = rootGauge?.second ?: apiCurrent
-    val temperature = apiTemperatureDeciC?.takeIf { it in -500..1200 }?.div(10.0)
-        ?: gauges.firstNotNullOfOrNull { it.numeric("temp")?.takeIf { degrees -> degrees in -500..1200 }?.div(10.0) }
+    val nodeTemperature = gauges.firstNotNullOfOrNull { it.numeric("temp")?.takeIf { degrees -> degrees in -500..1200 }?.div(10.0) }
+    val temperature = nodeTemperature ?: apiTemperatureDeciC?.takeIf { it in -500..1200 }?.div(10.0)
     val measured = current?.value?.let { i -> voltage?.value?.let { v -> abs(i).toDouble() * v / 1e12 } }
     val rootPower = if (measured == null && physicalFlow) gauges.firstNotNullOfOrNull { gauge ->
         if (!gauge.isPack || gauge.status != direction) return@firstNotNullOfOrNull null
@@ -178,5 +192,5 @@ internal fun resolveBattery(
     }
     return PowerReading(current?.value?.div(1000.0), voltage?.value?.div(1e6), temperature, direction, watts,
         reason = reason, source = source, currentSource = current?.path, voltageSource = voltage?.path,
-        temperatureFromNode = temperature != null && apiTemperatureDeciC?.takeIf { it in -500..1200 } == null)
+        temperatureFromNode = nodeTemperature != null)
 }

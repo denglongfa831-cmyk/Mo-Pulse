@@ -16,25 +16,27 @@ internal object MonitorDiagnostics {
     private var revision = 0L
     private var savedRevision = 0L
 
+    fun event(area: String, message: String, interval: Long = 0) = deferred(area, interval) { message }
+
     @Synchronized
-    fun event(area: String, message: String, interval: Long = 0) {
+    fun deferred(area: String, interval: Long, message: () -> String) {
         val now = elapsedMs()
         if (interval > 0 && now - (lastEntries[area] ?: -interval) < interval) return
         if (lastEntries.size >= 80) lastEntries.clear()
         lastEntries[area] = now
         if (entries.size >= 220) entries.removeFirst()
-        entries.addLast("${Instant.now()} [+ ${now}ms] $area ${message.trim().take(4400)}")
+        entries.addLast("${Instant.now()} [+ ${now}ms] $area ${message().trim().take(4400)}")
         revision++
     }
 
-    fun command(operation: MonitorRead, input: String, result: CommandResult, duration: Long) {
+    fun command(operation: MonitorRead, input: String, result: CommandResult, duration: Long) = deferred("cmd/${operation.name}", 6000) {
         val text = when (operation) {
             MonitorRead.Foreground, MonitorRead.Focus, MonitorRead.Layers, MonitorRead.Pids, MonitorRead.Identity ->
                 " raw=${result.output.lineSequence().take(10).joinToString(" | ").take(900)}"
             else -> ""
         }
-        event("cmd/${operation.name}", "arg=$input exit=${result.exitCode} elapsed=${duration}ms " +
-            "chars=${result.output.length} error=${result.error ?: "-"}$text", 6000)
+        "arg=$input exit=${result.exitCode} elapsed=${duration}ms " +
+            "chars=${result.output.length} error=${result.error ?: "-"}$text"
     }
 
     private fun header() = "MoPulse ${BuildConfig.VERSION_NAME} · monitoring diagnostics\n" +

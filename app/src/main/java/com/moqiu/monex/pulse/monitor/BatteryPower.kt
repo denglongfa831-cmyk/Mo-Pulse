@@ -33,6 +33,11 @@ internal data class PowerReading(
     val powerStartNs: Long? = null,
 )
 
+internal fun nodeMidpoint(start: Long, end: Long): Long? =
+    if (start >= 0 && end - start in 0..600_000_000L) start + (end - start) / 2 else null
+
+internal fun recentBatteryField(at: Long?, now: Long) = at != null && now - at in 0..SAMPLE_HOLD_NS
+
 internal class BatteryPowerSampler(private val context: Context) : AutoCloseable {
     private val manager = context.getSystemService(BatteryManager::class.java)
     @Volatile private var battery: Pair<Intent, Long>? = null
@@ -64,30 +69,34 @@ internal class BatteryPowerSampler(private val context: Context) : AutoCloseable
         }
         val current = runCatching { manager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) }.getOrNull()
         val currentAt = SystemClock.elapsedRealtimeNanos()
-        val voltage = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, Int.MIN_VALUE)
-        val temperature = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
-        val nodes = batteryNodeOutput(query)
+        val fresh = intent.takeIf { recentBatteryField(broadcast?.second, currentAt) }
+        val voltage = fresh?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, Int.MIN_VALUE)
+        val temperature = fresh?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+        val nodes = batteryNodeOutput(query.takeIf { recentBatteryField(nodeAtNs, currentAt) })
         val present = intent?.takeIf { it.hasExtra(BatteryManager.EXTRA_PRESENT) }
             ?.getBooleanExtra(BatteryManager.EXTRA_PRESENT, false)
         val charge = runCatching { manager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) }.getOrNull()
-        val counter = readChargeCounter(nodes, charge)
+        val gauges = readGauges(nodes)
+        val counter = readChargeCounter(gauges, charge)
         val counterAt = if (counter?.source?.startsWith("/sys/") == true) nodeAtNs ?: currentAt else currentAt
         val sample = counterAverage.sample(counterAt / 1_000_000L, counter,
-            resolveBattery(current, voltage, temperature, direction, nodes, present))
+            resolveBattery(current, voltage, temperature, direction, gauges, present))
         val reading = if (query?.success == false && sample.source?.contains("/sys/class/power_supply/") == true) {
             sample.copy(reason = "${sample.reason} · 节点查询中断，采用已读完的字段")
         } else sample
-        MonitorDiagnostics.event("power/raw", "BatteryManager current_now=$current µA voltage=$voltage mV " +
+        MonitorDiagnostics.deferred("power/raw", 9000) {
+            "BatteryManager current_now=$current µA voltage=$voltage mV " +
             "temp=$temperature 0.1°C charge_counter=$charge µAh status=$direction plugged=$plugged present=$present\n" +
             describePowerNodes(nodes) + "\nselected=${reading.source ?: "-"} I=${reading.currentMa} mA " +
-            "V=${reading.voltageV} V W=${reading.watts} ${reading.reason}", 9000)
+            "V=${reading.voltageV} V W=${reading.watts} ${reading.reason}"
+        }
         reading.watts?.let {
-            val stats = statistics.getOrPut(direction, ::Totals)
+            val stats = statistics.getOrPut(reading.direction, ::Totals)
             stats.sum += it
             stats.count++
             stats.peak = maxOf(stats.peak, it)
         }
-        val stats = statistics[direction]
+        val stats = statistics[reading.direction]
         val currentTime = reading.currentMa?.let {
             if (reading.averagedSeconds != null) counterAt
             else if (reading.currentSource?.startsWith("/sys/") == true) nodeAtNs else currentAt
@@ -98,7 +107,7 @@ internal class BatteryPowerSampler(private val context: Context) : AutoCloseable
         val tempTime = reading.temperatureC?.let { if (reading.temperatureFromNode) nodeAtNs else broadcast?.second }
         val powerTime = reading.watts?.let {
             if (reading.source?.contains("/power_now") == true) nodeAtNs
-            else listOfNotNull(currentTime, voltageTime).maxOrNull()
+            else currentTime?.let { maxOf(it, voltageTime ?: it) }
         }
         return reading.copy(avgWatts = stats?.let { it.sum / it.count }, peakWatts = stats?.peak,
             currentAtNs = currentTime, voltageAtNs = voltageTime, temperatureAtNs = tempTime, powerAtNs = powerTime)

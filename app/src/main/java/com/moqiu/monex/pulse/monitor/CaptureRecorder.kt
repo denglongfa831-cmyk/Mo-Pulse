@@ -239,6 +239,7 @@ internal object CaptureRecorder {
             temperatureC = sample.temperatureC.takeIf { tempIsNew },
             voltageV = sample.voltageV.takeIf { voltageIsNew },
         ))
+        lastClockWrite = maxOf(lastClockWrite, sample.elapsedNs / 1_000_000L)
         if (tempIsNew && sample.temperatureC != null) lastTemperatureNs = stamp
         if (voltageIsNew && sample.voltageV != null) lastVoltageNs = volts
         mutable.update { it.copy(seconds = maxOf(duration / 1000, it.seconds), samples = it.samples + if (valid) 1 else 0) }
@@ -445,7 +446,7 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
         db.beginTransactionNonExclusive()
         try {
             touch(id, duration)
-            val row = ContentValues().apply {
+            val row = ContentValues(32).apply {
                 put("battery_mask", filter.batteryMask)
                 put("power_start_ns", sample.powerStartNs)
                 if (filter.frameMask != 0) {

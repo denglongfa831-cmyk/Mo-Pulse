@@ -43,7 +43,7 @@ internal class MonitorContinuity {
     private var temperature = MetricSlot<Double>()
 
     fun frames(reading: FramePulse, atNs: Long) {
-        if (reading.target != frame.target) {
+        if (reading.target != frame.target || reading.source != frame.source || reading.layer != frame.layer) {
             fps = MetricSlot()
             frameMs = MetricSlot()
             average = MetricSlot()
@@ -66,16 +66,15 @@ internal class MonitorContinuity {
     }
 
     fun battery(reading: PowerReading, atNs: Long) {
-        if (reading.direction != power.direction && reading.direction != PowerDirection.Unknown) {
+        if (reading.direction != power.direction) {
             watts = MetricSlot()
             current = MetricSlot()
         }
-        watts.accept(reading.watts, atNs)
-        current.accept(reading.currentMa, atNs)
-        voltage.accept(reading.voltageV, atNs)
-        temperature.accept(reading.temperatureC, atNs)
+        watts.accept(reading.watts, reading.powerAtNs ?: atNs)
+        current.accept(reading.currentMa, reading.currentAtNs ?: atNs)
+        voltage.accept(reading.voltageV, reading.voltageAtNs ?: atNs)
+        temperature.accept(reading.temperatureC, reading.temperatureAtNs ?: atNs)
         power = reading.copy(
-            direction = if (reading.direction == PowerDirection.Unknown) power.direction else reading.direction,
             avgWatts = reading.avgWatts ?: power.avgWatts.takeIf { reading.direction == power.direction },
             peakWatts = reading.peakWatts ?: power.peakWatts.takeIf { reading.direction == power.direction },
             averagedSeconds = reading.averagedSeconds ?: power.averagedSeconds.takeIf { reading.watts == null },

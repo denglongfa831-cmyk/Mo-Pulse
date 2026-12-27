@@ -218,8 +218,14 @@ internal class HudContent(context: Context) : FrameLayout(context) {
             controls.setTextColor(if (recording.active) 0xffe84e65.toInt() else colors.accent)
             controls.contentDescription = if (recording.active) "结束帧率记录，已录制 ${elapsedLabel(recording.seconds)}" else "开始帧率记录"
         }
-        // Forced window updates (rotation, target changes, recording controls)
-        // must not bypass the number limit. Charts and controls stay immediate.
+        // Never leave another target's FPS on screen during the display throttle.
+        val old = lastShown?.frames
+        if (old?.target != state.frames.target || old?.layer != state.frames.layer ||
+            old?.source != state.frames.source || (old?.stats?.liveFps == null && state.frames.stats.liveFps != null)) {
+            if (scheduled) removeCallbacks(refreshNumbers)
+            scheduled = false
+            nextNumberAt = 0L
+        }
         pending = state
         if (scheduled) return
         val wait = nextNumberAt - SystemClock.uptimeMillis()
@@ -339,6 +345,16 @@ private class HudPlot(context: Context, private val kind: HudChart) : View(conte
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var samples: List<MonitorSample> = emptyList()
 
+    private var bins = FloatArray(0)
+    private fun accepts(sample: MonitorSample, start: Long) = sample.elapsedNs >= start &&
+        (if (kind == HudChart.Power) sample.powerAttempt else sample.frameAttempt)
+
+    private fun value(sample: MonitorSample) = when (kind) {
+        HudChart.Frames -> sample.fps
+        HudChart.Power -> sample.watts
+        HudChart.FrameTime -> sample.frameIntervalsMs.maxOrNull()?.toDouble()
+    }?.takeIf { it.isFinite() && it >= 0 }
+
     fun submit(new: List<MonitorSample>) {
         if (new === samples) return
         samples = new
@@ -353,23 +369,16 @@ private class HudPlot(context: Context, private val kind: HudChart) : View(conte
         if (bottom <= top || width == 0) return
         val end = samples.lastOrNull()?.elapsedNs ?: 0L
         val start = end - seconds * 1_000_000_000L
-        val points = samples.filter {
-            it.elapsedNs >= start && if (kind == HudChart.Power) it.powerAttempt else it.frameAttempt
-        }.map { sample ->
-            val value = when (kind) {
-                HudChart.Frames -> sample.fps
-                HudChart.Power -> sample.watts
-                HudChart.FrameTime -> sample.frameIntervalsMs.maxOrNull()?.toDouble()
-            }
-            sample to value?.takeIf { it.isFinite() && it >= 0 }
+        var peak = -1.0
+        for (sample in samples) if (accepts(sample, start)) {
+            peak = maxOf(peak, value(sample) ?: continue)
         }
-        val peak = points.maxOfOrNull { it.second ?: 0.0 } ?: 0.0
         val step = when (kind) { HudChart.Frames -> 15; HudChart.Power -> 1; HudChart.FrameTime -> 8 }
         val max = (ceil(peak / step) * step).coerceAtLeast(step.toDouble())
         paint.color = ink
         paint.alpha = 200
         paint.textSize = 8f * resources.displayMetrics.scaledDensity
-        canvas.drawText(if (points.none { it.second != null }) "${kind.label} · —" else "${kind.label}  ${max.number(0)} ${kind.unit}", 2f, top - 1, paint)
+        canvas.drawText(if (peak < 0) "${kind.label} · —" else "${kind.label}  ${max.number(0)} ${kind.unit}", 2f, top - 1, paint)
         paint.alpha = 40
         paint.strokeWidth = density
         canvas.drawLine(0f, bottom, width.toFloat(), bottom, paint)
@@ -378,7 +387,7 @@ private class HudPlot(context: Context, private val kind: HudChart) : View(conte
         paint.strokeWidth = thickness
         paint.strokeCap = Paint.Cap.ROUND
         if (kind == HudChart.FrameTime) {
-            drawFrameBars(canvas, points.map { it.first }, start, end, top, bottom, max)
+            drawFrameBars(canvas, samples, start, end, top, bottom, max)
             return
         }
         var lastX = 0f
@@ -386,7 +395,9 @@ private class HudPlot(context: Context, private val kind: HudChart) : View(conte
         var previous: MonitorSample? = null
         var missing = false
         val dash = android.graphics.DashPathEffect(floatArrayOf(3f * density, 3f * density), 0f)
-        for ((sample, value) in points) {
+        for (sample in samples) {
+            if (!accepts(sample, start)) continue
+            val value = value(sample)
             if (value == null) {
                 if (kind == HudChart.Frames && previous?.target != sample.target) previous = null
                 missing = true
@@ -413,16 +424,16 @@ private class HudPlot(context: Context, private val kind: HudChart) : View(conte
     private fun drawFrameBars(canvas: Canvas, samples: List<MonitorSample>, start: Long, end: Long,
                               top: Float, bottom: Float, upper: Double) {
         // One column per visible pixel bucket. Keep the highest observed frame interval in each bucket.
-        val bins = FloatArray(width.coerceIn(1, 160))
-        var previous: Long? = null
+        val size = width.coerceIn(1, 160)
+        if (bins.size != size) bins = FloatArray(size) else bins.fill(0f)
         for (sample in samples) {
-            val period = (sample.elapsedNs - (previous ?: (sample.elapsedNs - 1_000_000_000L))).coerceIn(0, 1_500_000_000L)
-            previous = sample.elapsedNs
-            val batch = sample.frameIntervalsMs
-            for ((index, ms) in batch.withIndex()) {
+            if (!accepts(sample, start)) continue
+            val offset = sample.frameElapsedOffsetNs ?: continue
+            for ((index, ms) in sample.frameIntervalsMs.withIndex()) {
                 if (!ms.isFinite() || ms <= 0) continue
-                val moment = sample.elapsedNs - period + period * (index + 1) / batch.size
-                val bucket = ((moment - start) * (bins.lastIndex) / (end - start)).toInt().coerceIn(bins.indices)
+                val moment = (sample.frameTimestampsNs.getOrNull(index) ?: continue) + offset
+                if (moment !in start..end) continue
+                val bucket = ((moment - start) * bins.lastIndex / (end - start)).toInt()
                 bins[bucket] = maxOf(ms, bins[bucket])
             }
         }

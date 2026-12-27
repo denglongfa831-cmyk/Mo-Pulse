@@ -19,7 +19,7 @@ import kotlinx.coroutines.flow.collectLatest
 import com.moqiu.monex.pulse.device.defaultPanelRate
 import com.moqiu.monex.pulse.permissions.MonitorRead
 import com.moqiu.monex.pulse.permissions.CommandResult
-import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.channels.Channel
 import com.moqiu.monex.pulse.permissions.ProfessionalAccess
 import com.moqiu.monex.pulse.permissions.MONITOR_CHANNEL
 import com.moqiu.monex.pulse.permissions.*
@@ -64,10 +64,12 @@ class MonitorService : Service() {
     private val home by lazy { homePackage() }
     private var panelApp: Pair<ForegroundApp, Long>? = null
 
+    private val frameWake = Channel<Unit>(Channel.CONFLATED)
     private val interactive = MutableStateFlow(true)
     private val screenOff = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context, intent: Intent) {
             interactive.value = intent.action != Intent.ACTION_SCREEN_OFF
+            frameWake.trySend(Unit)
             if (interactive.value) return
             panelApp = null
             val capture = CaptureRecorder.state.value
@@ -116,7 +118,8 @@ class MonitorService : Service() {
         scope.launch {
             var accessAt = 0L
             while (isActive) {
-                delay(if (interactive.value || CaptureRecorder.state.value.active) 500 else 2000)
+                if (!interactive.value && !CaptureRecorder.state.value.active) awaitMonitoring()
+                delay(500)
                 if (MonitorRuntime.state.value.running) {
                     if (elapsedMs() >= accessAt) {
                         if (!requiredAccess()) break
@@ -311,7 +314,7 @@ class MonitorService : Service() {
             next = null
             if (channel != null) {
                 try {
-                    FrameSampler(this, channel, interactive).run(::receiveFocus) { pulse ->
+                    FrameSampler(this, channel, interactive, frameWake).run(::receiveFocus) { pulse ->
                         val at = SystemClock.elapsedRealtimeNanos()
                         scope.launch { receiveFrames(pulse, at) }
                     }
@@ -352,7 +355,6 @@ class MonitorService : Service() {
         frameName = reading.name
         frameLayer = reading.layer
         continuity.frames(reading, at)
-        publishVisible()
         publishSample(MonitorSample(id, at, reading.target, reading.name, reading.layer, reading.source,
             reading.stats.liveFps, reading.batch.intervalsMs, reading.batch.stutters, reading.batch.gap,
             reading.reason, null, PowerDirection.Unknown, null, null, "",
@@ -361,18 +363,19 @@ class MonitorService : Service() {
             } ?: start,
             countedWindowNs = reading.batch.countWindowNs, frameTimestampsNs = reading.batch.timestampsNs,
             frameElapsedOffsetNs = reading.batch.elapsedOffsetNs))
+        publishVisible()
     }
 
     private fun receiveBattery(reading: PowerReading, at: Long) {
         val id = MonitorRuntime.state.value.id ?: return
         continuity.battery(reading, at)
-        publishVisible()
         publishSample(MonitorSample(id, at, frameTarget, frameName, null, null,
             null, emptyList(), emptyList(), false, "", reading.watts, reading.direction, reading.temperatureC,
             reading.source, reading.reason, frameAttempt = false, currentMa = reading.currentMa,
             voltageV = reading.voltageV, averagedPowerSeconds = reading.averagedSeconds,
             currentAtNs = reading.currentAtNs, voltageAtNs = reading.voltageAtNs,
             temperatureAtNs = reading.temperatureAtNs, powerAtNs = reading.powerAtNs, powerStartNs = reading.powerStartNs))
+        publishVisible()
     }
 
     private fun publishSample(sample: MonitorSample) {
@@ -393,6 +396,10 @@ class MonitorService : Service() {
         renderWindows()
     }
 
+    private suspend fun awaitMonitoring() {
+        combine(interactive, CaptureRecorder.state) { screen, capture -> screen || capture.active }.first { it }
+    }
+
     private fun begin() {
         val started = elapsedMs()
         val id = UUID.randomUUID().toString()
@@ -402,55 +409,52 @@ class MonitorService : Service() {
         scope.launch { smart.collect { reconcileSmart() } }
         val battery = BatteryPowerSampler(this).also { batteries = it }
         runCatching { battery.start() }.onFailure { MonitorDiagnostics.event("power/register", "${it.javaClass.simpleName} ${it.message.orEmpty()}") }
-        val freshNodes = AtomicReference<Pair<CommandResult, Long>?>(null)
-        scope.launch(Dispatchers.IO) { readPowerNodes(freshNodes) }
         scope.launch(Dispatchers.IO) {
+            var channel: MonitorChannel? = null
+            var nextNode = 0L
             var checkpointAt = 0L
-            while (isActive) {
-                if (!interactive.value && !CaptureRecorder.state.value.active) {
-                    freshNodes.set(null)
-                    interactive.first { it }
-                }
-                val begin = elapsedMs()
-                val reading = try {
-                    val nodes = freshNodes.getAndSet(null)
-                    battery.read(nodes?.first, nodes?.second)
-                } catch (e: Exception) {
-                    MonitorDiagnostics.event("power/failure", "${e.javaClass.simpleName} ${e.message.orEmpty()}", 4500)
-                    PowerReading(reason = "电池采样失败")
-                }
-                val at = SystemClock.elapsedRealtimeNanos()
-                withContext(Dispatchers.Main.immediate) { receiveBattery(reading, at) }
-                if (elapsedMs() >= checkpointAt) {
-                    MonitorDiagnostics.checkpoint(this@MonitorService)
-                    checkpointAt = elapsedMs() + 5000
-                }
-                delay((900 - (elapsedMs() - begin)).coerceAtLeast(180))
-            }
-        }
-    }
-
-    private suspend fun readPowerNodes(results: AtomicReference<Pair<CommandResult, Long>?>) {
-        while (scope.isActive) {
-            val channel = backend.openMonitor { MonitorDiagnostics.event("power/session", it, 4500) }
-                ?.let(::MonitorChannel)
-            if (channel != null) {
-                try {
-                    while (scope.isActive) {
-                        if (!interactive.value && !CaptureRecorder.state.value.active) interactive.first { it }
-                        val started = elapsedMs()
-                        val reading = channel.read(MonitorRead.Battery)
-                        results.set(reading to SystemClock.elapsedRealtimeNanos())
-                        val period = if (reading.success) 850 else 1500
-                        delay((period - (elapsedMs() - started)).coerceAtLeast(200))
+            try {
+                while (isActive) {
+                    if (!interactive.value && !CaptureRecorder.state.value.active) {
+                        channel?.close()
+                        channel = null
+                        awaitMonitoring()
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    MonitorDiagnostics.event("power/reconnect", "${e.javaClass.simpleName} ${e.message.orEmpty()}", 4500)
-                } finally { channel.close() }
-            }
-            delay(2400)
+                    val begin = elapsedMs()
+                    var result: CommandResult? = null
+                    var midpoint: Long? = null
+                    if (begin >= nextNode) {
+                        try {
+                            if (channel == null) channel = backend.openMonitor {
+                                MonitorDiagnostics.event("power/session", it, 4500)
+                            }?.let(::MonitorChannel)
+                            val start = SystemClock.elapsedRealtimeNanos()
+                            val nodes = channel?.read(MonitorRead.Battery)
+                            midpoint = nodeMidpoint(start, SystemClock.elapsedRealtimeNanos())
+                            if (midpoint != null) result = nodes
+                            if (nodes?.success != true) nextNode = elapsedMs() + 1500
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            channel?.close()
+                            channel = null
+                            nextNode = elapsedMs() + 2400
+                            MonitorDiagnostics.event("power/reconnect", e.javaClass.simpleName, 4500)
+                        }
+                    }
+                    val reading = runCatching { battery.read(result, midpoint) }.getOrElse {
+                        MonitorDiagnostics.event("power/failure", it.javaClass.simpleName, 4500)
+                        PowerReading(reason = "电池采样失败")
+                    }
+                    val at = SystemClock.elapsedRealtimeNanos()
+                    withContext(Dispatchers.Main.immediate) { receiveBattery(reading, at) }
+                    if (elapsedMs() >= checkpointAt) {
+                        MonitorDiagnostics.checkpoint(this@MonitorService)
+                        checkpointAt = elapsedMs() + 5000
+                    }
+                    delay((850 - (elapsedMs() - begin)).coerceAtLeast(180))
+                }
+            } finally { channel?.close() }
         }
     }
 

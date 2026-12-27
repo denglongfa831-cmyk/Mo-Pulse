@@ -9,7 +9,6 @@ import android.os.SystemClock
 import com.moqiu.monex.pulse.permissions.CommandResult
 import com.moqiu.monex.pulse.permissions.MonitorRead
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -17,7 +16,10 @@ import kotlinx.coroutines.isActive
 internal class MonitorSessionLost(message: String) : Exception(message)
 
 internal class FrameSampler(private val context: Context, private val channel: MonitorChannel,
-                            private val interactive: StateFlow<Boolean>) {
+                            private val interactive: StateFlow<Boolean>,
+                            private val wake: kotlinx.coroutines.channels.ReceiveChannel<Unit>) {
+    private val schedule = SampleSchedule()
+    private val events = FocusEvents(context)
     private val power = context.getSystemService(PowerManager::class.java)
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private var buffered: FramePulse? = null
@@ -84,6 +86,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
     private var nextDiscovery = 0L
     private var nextRead = 0L
     private var nextCheck = 0L
+    private var stationary = false
     private var nextStatsRetry = 0L
     private var nextTrace = 0L
     private var preferNative = false
@@ -118,7 +121,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
                 }
                 if (!interactive.value || !power.isInteractive || keyguard.isKeyguardLocked) {
                     if (locked) {
-                        if (!interactive.value) interactive.first { it } else delay(600)
+                        if (!interactive.value) interactive.first { it } else kotlinx.coroutines.withTimeoutOrNull(600) { wake.receive() }
                         continue
                     }
                     locked = true
@@ -134,7 +137,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
                     continue
                 }
                 locked = false
-                if (now >= nextForeground) {
+                if (events.changed(now) || now >= nextForeground) {
                     val view = inspect(capture)
                     val at = SystemClock.elapsedRealtimeNanos()
                     if (!power.isInteractive || keyguard.isKeyguardLocked) continue
@@ -150,16 +153,27 @@ internal class FrameSampler(private val context: Context, private val channel: M
                     }
                     observe(capture, view, at, name)
                     if (next == null) reason = "暂时无法识别前台应用"
-                    nextForeground = elapsedMs() + if (capture.active || next == null) 500 else 850
+                    nextForeground = now + when {
+                        schedule.fast(now) -> 265L
+                        capture.active || next == null -> 450L
+                        else -> 550L
+                    }
+                    nextForeground = maxOf(nextForeground, elapsedMs() + 100)
                 }
+                val priorSource = source
+                val priorLayer = layer
                 val measuredWindow = target?.let(::sample) ?: false
                 buffered?.let(publish)
                 buffered = null
-                if (measuredWindow || (source != FrameSource.TimeStats && elapsedMs() >= nextPublish)) {
+                val rebound = priorSource != null && (source != priorSource || layer != priorLayer)
+                if (rebound || measuredWindow || tracker.readyForFirst || (source != FrameSource.TimeStats && elapsedMs() >= nextPublish)) {
                     publish(snapshot())
                     nextPublish = elapsedMs() + 925
                 }
-                delay(200)
+                val readAt = if (target == null) Long.MAX_VALUE else nextRead
+                val publishAt = if (source == FrameSource.TimeStats) Long.MAX_VALUE else nextPublish
+                val wait = (minOf(readAt, nextForeground, publishAt) - elapsedMs()).coerceAtLeast(20)
+                if (kotlinx.coroutines.withTimeoutOrNull(wait) { wake.receive() } != null) nextForeground = 0
             }
         } finally {
             stopTimeStats()
@@ -168,6 +182,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
 
     private fun changeTarget(next: ForegroundApp?) {
         stopTimeStats()
+        schedule.accelerate(elapsedMs())
         target = next
         source = null
         layer = null
@@ -181,6 +196,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
         counterEnd = null
         nextRead = 0
         nextCheck = 0
+        stationary = false
         nextDiscovery = 0
         nextStatsRetry = 0
         nextTrace = 0
@@ -196,7 +212,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
         MonitorDiagnostics.event("fps/target", "package=${next.packageName} activity=${next.activity} task=${next.task} game=$game")
     }
 
-    // Only the currently selected interface polls. Discovery on another interface begins after loss.
+    // Only the selected interface polls continuously. Layer probes are separately rate-limited.
     private fun sample(app: ForegroundApp): Boolean {
         if (elapsedMs() < nextRead) return false
         return when (source) {
@@ -218,26 +234,27 @@ internal class FrameSampler(private val context: Context, private val channel: M
     private fun discover(app: ForegroundApp): Boolean {
         val now = elapsedMs()
         if (now >= nextDiscovery && findLatency(app)) return false
+        if (!preferNative && !game && hwui(app)) return false
         if (now >= nextStatsRetry) {
             beginTimeStats()
             return false
         }
         if (Build.VERSION.SDK_INT >= 31 && now >= nextTrace && timeline(app)) return true
-        if (!preferNative && !game && hwui(app)) return false
         nextRead = elapsedMs() + 650
         return false
     }
 
-    private fun findLatency(app: ForegroundApp): Boolean {
-        nextDiscovery = elapsedMs() + 3500
-        val listing = channel.read(MonitorRead.Layers, app.packageName)
+    private fun findLatency(app: ForegroundApp,
+                            listing: CommandResult = channel.read(MonitorRead.Layers, app.packageName)): Boolean {
+        nextDiscovery = elapsedMs() + schedule.layerDelay(elapsedMs())
         if (!listing.success) {
             reason = "SurfaceFlinger 图层枚举失败（${status(listing)}）"
             return false
         }
         val groups = renderLayerGroups(listing.output, app)
-        preferNative = groups.flatten().any(::isNativeLayer)
-        val candidates = groups.flatten().filter { !preferNative || isNativeLayer(it) }.take(4)
+        val names = groups.flatten()
+        preferNative = names.any(::isNativeLayer)
+        val candidates = names.filter { !preferNative || isNativeLayer(it) }.take(4)
         MonitorDiagnostics.event("fps/candidates", "package=${app.packageName} latency=${candidates.joinToString(" | ")}", 4000)
         if (candidates.isEmpty()) {
             reason = "未找到归属于前台应用的可呈现图层"
@@ -246,22 +263,24 @@ internal class FrameSampler(private val context: Context, private val channel: M
         val result = channel.read(MonitorRead.PresentBatch, candidates.joinToString("\n"))
         val now = System.nanoTime()
         val answers = latencyBatch(result.output, candidates.size)
-        val ranks = groups.flatMapIndexed { index, names -> names.map { it to index } }.toMap()
         val selected = candidates.zip(answers).mapNotNull { (candidate, answer) ->
             val times = presentTimes(answer.raw, now)
             logLatency(candidate, CommandResult(answer.code, answer.raw, result.error), times, now)
-            if (answer.code == 0 && fresh(times, now)) LayerTimes(candidate, times) else null
-        }.minWithOrNull(compareBy<LayerTimes> { ranks[it.name] }.thenByDescending { recentCount(it.times, now) })
+            if (answer.code == 0 && fresh(times, now) && now - times.last() <= 450_000_000L &&
+                (candidate != layer || source != FrameSource.Latency || times.last() > lastEvent)) LayerTimes(candidate, times) else null
+        }.maxWithOrNull(compareBy<LayerTimes> { recentCount(it.times, now) }
+            .thenBy { it.times.last() }.thenBy { it.name.contains("BLAST", ignoreCase = true) })
         if (selected == null) {
             reason = "目标图层无新呈现时间戳（${status(result)}）"
             return false
         }
         bind(FrameSource.Latency, selected.name, "选择有新呈现帧的前台图层")
+        stationary = false
         tracker.seed(selected.times)
         lastEvent = selected.times.last()
         reason = "目标图层已绑定，正在等待新帧"
-        nextRead = elapsedMs() + 350
-        nextCheck = elapsedMs() + 5000
+        nextRead = elapsedMs() + schedule.readDelay(elapsedMs())
+        nextCheck = elapsedMs() + schedule.layerDelay(elapsedMs())
         return true
     }
 
@@ -271,31 +290,37 @@ internal class FrameSampler(private val context: Context, private val channel: M
         val now = System.nanoTime()
         val times = if (result.success) presentTimes(result.output, now, lastEvent) else emptyList()
         logLatency(chosen, result, times, now)
-        if (fresh(times, now)) {
+        if (fresh(times, now) && times.last() > lastEvent) {
+            stationary = false
             tracker.addRing(times)
             lastEvent = maxOf(lastEvent, times.last())
             reason = "目标图层实际呈现时间戳"
-            nextRead = elapsedMs() + 330
+            nextRead = elapsedMs() + schedule.readDelay(elapsedMs())
             if (!isNativeLayer(chosen)) reconsiderActivityWindow(app)
             return
         }
         // A stationary ring with the same last event is still attributable during loading.
         if (result.success && (now - lastEvent <= 1_800_000_000L || times.lastOrNull() == lastEvent)) {
+            if (!stationary) {
+                stationary = true
+                nextCheck = minOf(nextCheck, elapsedMs() + 250)
+            }
             if (elapsedMs() >= nextCheck) {
-                nextCheck = elapsedMs() + 3500
+                nextCheck = elapsedMs() + schedule.layerDelay(elapsedMs())
                 val listing = channel.read(MonitorRead.Layers, app.packageName)
                 val candidates = renderLayerGroups(listing.output, app).flatten()
                 if (listing.success && chosen in candidates && candidates.any { it != chosen && isNativeLayer(it) }) {
-                    if (findLatency(app)) return
+                    if (findLatency(app, listing)) return
                 }
                 if (listing.success && chosen !in candidates) {
+                    if (findLatency(app, listing)) return
                     bind(null, null, "目标图层已重建")
-                    nextDiscovery = 0
+                    nextRead = 0
                     return
                 }
             }
             reason = "当前图层暂时无新呈现"
-            nextRead = elapsedMs() + 330
+            nextRead = elapsedMs() + schedule.readDelay(elapsedMs())
             return
         }
         bind(null, null, "原图层无新帧（${status(result)}），重新枚举")
@@ -306,20 +331,18 @@ internal class FrameSampler(private val context: Context, private val channel: M
     private fun reconsiderActivityWindow(app: ForegroundApp) {
         // A game can replace its initial UI window with a BLAST/SurfaceView after loading.
         if (elapsedMs() < nextCheck) return
-        nextCheck = elapsedMs() + 5000
+        nextCheck = elapsedMs() + schedule.layerDelay(elapsedMs())
         val listing = channel.read(MonitorRead.Layers, app.packageName)
         if (!listing.success || renderLayerGroups(listing.output, app).none { it.any(::isNativeLayer) }) return
+        if (findLatency(app, listing)) return
         bind(null, null, "出现原生渲染图层，重新绑定")
-        nextDiscovery = 0
         nextRead = 0
     }
 
     private fun beginTimeStats() {
         // FrameX uses SurfaceFlinger TimeStats; use per-layer cumulative snapshots without
         // clearing global counters or adopting the compositor-wide average.
-        val before = System.nanoTime()
         val first = TimeStatsGuard.start(context, channel)
-        val observed = (before + System.nanoTime()) / 2
         if (!first.success) {
             reason = "TimeStats 无法启用（${status(first)}）"
             MonitorDiagnostics.event("fps/timestats", reason, 4000)
@@ -327,14 +350,24 @@ internal class FrameSampler(private val context: Context, private val channel: M
             nextRead = elapsedMs() + 200
             return
         }
-        lastCounts = if (first.output.isNotBlank()) observed to parseTimeStats(first.output) else null
+        // start() includes ownership checks, preferences I/O and a pre-enable dump.
+        // Timestamp an actual post-enable dump, using the same clock as subsequent deltas.
+        val before = System.nanoTime()
+        val baseline = channel.read(MonitorRead.TimeStats)
+        val observed = (before + System.nanoTime()) / 2
+        lastCounts = if (baseline.success && baseline.output.isNotBlank()) observed to parseTimeStats(baseline.output) else null
         statsMisses = 0
         bind(FrameSource.TimeStats, null, reason)
         reason = "TimeStats 正在建立目标图层计数基线"
-        nextRead = elapsedMs() + 850
+        nextRead = elapsedMs() + 440
     }
 
     private fun readTimeStats(app: ForegroundApp): Boolean {
+        if ((statsMisses > 0 || layer == null || !isNativeLayer(layer.orEmpty())) &&
+            elapsedMs() >= nextDiscovery && findLatency(app)) {
+            stopTimeStats()
+            return false
+        }
         val before = System.nanoTime()
         val reply = channel.read(MonitorRead.TimeStats)
         val observed = (before + System.nanoTime()) / 2
@@ -367,7 +400,8 @@ internal class FrameSampler(private val context: Context, private val channel: M
             return true
         }
         reason = "TimeStats 无目标图层的新呈现计数（${status(reply)}）"
-        if (++statsMisses >= 4) {
+        nextRead = elapsedMs() + 440
+        if (!reply.success || ++statsMisses >= 2) {
             stopTimeStats()
             bind(null, null, reason)
             nextStatsRetry = elapsedMs() + 12_000
@@ -407,9 +441,8 @@ internal class FrameSampler(private val context: Context, private val channel: M
             return false
         }
         bind(FrameSource.Timeline, selected.name, "FrameTimeline 匹配到图层与实际呈现")
-        val newTimes = selected.times.filter { it > lastEvent }
-        tracker.addWindow(newTimes)
-        if (newTimes.isNotEmpty()) lastEvent = newTimes.last()
+        tracker.addWindow(selected.times)
+        lastEvent = maxOf(lastEvent, selected.times.last())
         reason = "FrameTimeline 目标图层实际呈现"
         nextRead = elapsedMs() + 100
         return true
@@ -421,7 +454,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
         val times = if (reply.success) uiPresentTimes(reply.output, app, now, lastEvent) else emptyList()
         MonitorDiagnostics.event("fps/hwui", "exit=${reply.exitCode} valid=${times.size} rawPresentNs=${times.takeLast(6)} " +
             "error=${reply.error ?: "-"}", 6000)
-        nextRead = elapsedMs() + 510
+        nextRead = elapsedMs() + if (schedule.fast(elapsedMs())) 160 else 510
         if (!fresh(times, now) && !(source == FrameSource.Hwui && times.lastOrNull() == lastEvent)) {
             if (source == FrameSource.Hwui) bind(null, null, "HWUI 无有效实际呈现（${status(reply)}）")
             return false
@@ -429,7 +462,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
         bind(FrameSource.Hwui, null, "普通应用窗口有明确 HWUI 呈现时间戳")
         if (lastEvent == 0L) {
             tracker.seed(times)
-            nextCheck = elapsedMs() + 5000
+            nextCheck = elapsedMs() + schedule.layerDelay(elapsedMs())
         } else tracker.addRing(times)
         lastEvent = maxOf(lastEvent, times.last())
         reason = "应用 HWUI 实际呈现帧"
@@ -441,6 +474,9 @@ internal class FrameSampler(private val context: Context, private val channel: M
         // A new surface must not erase the last measured intervals of the old surface.
         if (tracker.hasPending) buffered = snapshot()
         val prior = source?.label ?: "正在发现"
+        if (source != null && (nextSource == null || nextSource == FrameSource.Latency)) {
+            schedule.rebuild(elapsedMs())
+        }
         source = nextSource
         layer = nextLayer
         tracker = FrameAccumulator()
@@ -476,8 +512,10 @@ internal class FrameSampler(private val context: Context, private val channel: M
     private fun status(result: CommandResult) = result.error?.take(120) ?: "exit=${result.exitCode}"
 
     private fun logLatency(layer: String, reply: CommandResult, times: List<Long>, now: Long) {
-        MonitorDiagnostics.event("fps/latency/${layer.hashCode()}", "layer=$layer exit=${reply.exitCode} valid=${times.size} " +
+        MonitorDiagnostics.deferred("fps/latency/${layer.hashCode()}", 6500) {
+            "layer=$layer exit=${reply.exitCode} valid=${times.size} " +
             "rawPresentNs=${times.takeLast(6)} ageNs=${times.lastOrNull()?.let { now - it }} " +
-            "raw=${reply.output.lineSequence().take(3).joinToString(" | ").take(240)} error=${reply.error ?: "-"}", 6500)
+            "raw=${reply.output.lineSequence().take(3).joinToString(" | ").take(240)} error=${reply.error ?: "-"}"
+        }
     }
 }
