@@ -152,6 +152,7 @@ class ScreenService : Service() {
                     lastFocus = SystemClock.elapsedRealtimeNanos()
                     game = false
                     route()
+                    if (movie) tick.run()
                 }
             }
         }
@@ -191,9 +192,12 @@ class ScreenService : Service() {
                 lastFocus = at
                 queue.removeCallbacks(stale)
                 queue.postDelayed(stale, 2500)
-                if (active && unlocked) session?.confirmGame()
-                game = active
-                route()
+                val playing = active && unlocked
+                if (playing) session?.confirmGame()
+                if (playing != game) {
+                    game = playing
+                    route()
+                }
             }
         }.also { it.start() }
     }
@@ -241,7 +245,7 @@ class ScreenService : Service() {
                 videoState.value = VideoState(Phase.Starting)
                 startForeground(NOTICE_ID, pulseNotification(MonitorRuntime.state.value.running),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-                val standby = intent?.action == START_REPLAY
+                val standby = intent.action == START_REPLAY
                 val options = ScreenOptions.read(this, standby)
                 val config = encoderSettings(options)
                 queue.post {
@@ -305,8 +309,10 @@ class ScreenService : Service() {
             refresh()
         } catch (e: Exception) {
             android.util.Log.e("MoPulse", "Screen capture failed", e)
-            session?.stop()
+            watch?.stop()
+            session?.stop() ?: replay?.close()
             session = null
+            replay = null
             main.post { finish("录屏失败，请检查授权、存储空间或降低画质") }
         }
     }
@@ -325,13 +331,13 @@ class ScreenService : Service() {
             val ms = elapsed + if (started == 0L) 0 else SystemClock.elapsedRealtime() - started
             if (limitMs > 0 && ms >= limitMs) return stopMovie()
             publish(VideoState(if (paused) Phase.Paused else Phase.Recording, ms / 1000, replay != null))
-            if (!paused) queue.postDelayed(this, 1000 - ms % 1000)
+            if (started != 0L) queue.postDelayed(this, 1000 - ms % 1000)
         }
     }
 
     private fun publish(state: VideoState) {
         main.post {
-            if (!begun) return@post
+            if (!begun || state == videoState.value) return@post
             videoState.value = state
             runCatching { getSystemService(NotificationManager::class.java)
                 .notify(NOTICE_ID, pulseNotification(MonitorRuntime.state.value.running)) }
@@ -364,6 +370,7 @@ class ScreenService : Service() {
         watch = null
         game = false
         replay = null
+        queue.removeCallbacks(stale)
         session?.setReplay(null)
         message(text)
         refresh()
@@ -389,8 +396,8 @@ class ScreenService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (rootIntent?.component?.className !in listOf(ScreenDialog::class.java.name,
-                com.moqiu.monex.pulse.ui.ReplayConsent::class.java.name)) {
+        val removed = rootIntent?.component?.className
+        if (removed != ScreenDialog::class.java.name && removed != com.moqiu.monex.pulse.ui.ReplayConsent::class.java.name) {
             queue.post { replay?.cancel(); closeReplay() }
         }
         super.onTaskRemoved(rootIntent)

@@ -10,11 +10,14 @@ import com.moqiu.monex.pulse.permissions.CommandResult
 import com.moqiu.monex.pulse.permissions.MonitorRead
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 
 internal class MonitorSessionLost(message: String) : Exception(message)
 
-internal class FrameSampler(private val context: Context, private val channel: MonitorChannel) {
+internal class FrameSampler(private val context: Context, private val channel: MonitorChannel,
+                            private val interactive: StateFlow<Boolean>) {
     private val power = context.getSystemService(PowerManager::class.java)
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private var buffered: FramePulse? = null
@@ -100,6 +103,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
         observe: (CaptureState, ForegroundSnapshot?, Long, String?) -> Unit,
         publish: (FramePulse) -> Unit,
     ) {
+        var locked = false
         var nextForeground = 0L
         var nextPublish = 0L
         var session: String? = null
@@ -108,10 +112,16 @@ internal class FrameSampler(private val context: Context, private val channel: M
                 val now = elapsedMs()
                 val capture = CaptureRecorder.state.value
                 if (session != capture.session) {
+                    locked = false
                     session = capture.session
                     nextForeground = 0
                 }
-                if (!power.isInteractive || keyguard.isKeyguardLocked) {
+                if (!interactive.value || !power.isInteractive || keyguard.isKeyguardLocked) {
+                    if (locked) {
+                        if (!interactive.value) interactive.first { it } else delay(600)
+                        continue
+                    }
+                    locked = true
                     observe(capture, null, SystemClock.elapsedRealtimeNanos(), null)
                     recentApp = null
                     if (target != null) {
@@ -121,9 +131,9 @@ internal class FrameSampler(private val context: Context, private val channel: M
                     reason = "屏幕锁定或熄灭，帧采集已暂停"
                     publish(snapshot())
                     nextForeground = 0
-                    delay(600)
                     continue
                 }
+                locked = false
                 if (now >= nextForeground) {
                     val view = inspect(capture)
                     val at = SystemClock.elapsedRealtimeNanos()

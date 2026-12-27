@@ -11,13 +11,16 @@ import com.moqiu.monex.pulse.monitor.*
 import com.moqiu.monex.pulse.permissions.*
 import com.moqiu.monex.pulse.preferences.PulsePreferences
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 
 internal object ReplayFocus {
     @Volatile var observer: ((ForegroundSnapshot?, Long) -> Unit)? = null
 }
 
 internal fun Context.needsUsageAccess(): Boolean =
-    PulsePreferences(this).state.value.mode == WorkMode.Normal &&
+    PulsePreferences.currentMode(this) == WorkMode.Normal && usageDenied()
+
+private fun Context.usageDenied() =
         getSystemService(AppOpsManager::class.java).checkOpNoThrow(
             AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName) != AppOpsManager.MODE_ALLOWED
 
@@ -25,6 +28,10 @@ internal fun Context.needsUsageAccess(): Boolean =
 internal class GameWatch(private val app: Context, private val report: (Boolean, Long) -> Unit) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val home by lazy { app.homePackage() }
+    private val usageStats by lazy { app.getSystemService(UsageStatsManager::class.java) }
+    private val event = UsageEvents.Event()
+    private val power = app.getSystemService(android.os.PowerManager::class.java)
+    private val guard = app.getSystemService(android.app.KeyguardManager::class.java)
     private var cursor = System.currentTimeMillis() - 300_000
     private var resumed: ForegroundApp? = null
     @Volatile private var cached: Pair<String, Boolean>? = null
@@ -43,12 +50,14 @@ internal class GameWatch(private val app: Context, private val report: (Boolean,
     }
 
     private fun usage(): ForegroundApp? {
-        if (app.needsUsageAccess()) return null
+        if (app.usageDenied()) {
+            resumed = null
+            return null
+        }
         val now = System.currentTimeMillis()
-        val events = app.getSystemService(UsageStatsManager::class.java).queryEvents(cursor, now)
+        val events = usageStats.queryEvents(cursor, now)
             ?: return null
         cursor = now
-        val event = UsageEvents.Event()
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             when (event.eventType) {
@@ -66,12 +75,27 @@ internal class GameWatch(private val app: Context, private val report: (Boolean,
         ReplayFocus.observer = observe
         scope.launch {
             var channel: MonitorSession? = null
+            var previous: WorkMode? = null
             try {
                 while (isActive) {
-                    val mode = PulsePreferences(app).state.value.mode
                     if (MonitorRuntime.state.value.running) {
                         channel?.close()
                         channel = null
+                        MonitorRuntime.state.first { !it.running }
+                        continue
+                    }
+                    val mode = PulsePreferences.currentMode(app)
+                    if (mode != previous) {
+                        channel?.close()
+                        channel = null
+                        previous = mode
+                        resumed = null
+                        cursor = System.currentTimeMillis() - 300_000
+                    }
+                    if (!power.isInteractive || guard.isKeyguardLocked) {
+                        channel?.close()
+                        channel = null
+                        report(false, SystemClock.elapsedRealtimeNanos())
                     } else {
                         val at = SystemClock.elapsedRealtimeNanos()
                         val target = runCatching {

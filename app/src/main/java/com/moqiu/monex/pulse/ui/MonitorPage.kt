@@ -23,12 +23,8 @@ internal fun MonitorPage(
     onDetails: () -> Unit,
     actualHz: Float?, onSmart: () -> Unit,
 ) {
-    val video = com.moqiu.monex.pulse.recording.videoState.collectAsState().value
-    if (video.phase == com.moqiu.monex.pulse.recording.Phase.Replay) {
-        Caption("高能回放待命中，录制可能影响帧率数据")
-    } else if (video.active) {
-        Caption("录屏可能影响帧率数据")
-    }
+    val recording = com.moqiu.monex.pulse.recording.videoState.pageState().field { it.active || it.replay }
+    if (recording) Caption("录制可能影响帧率")
     if (mode == WorkMode.Normal || !verified) {
         MonitoringAccessRequired(mode, onPermission)
         return
@@ -44,7 +40,7 @@ internal fun MonitorPage(
             Shortcut(Glyph.Settings, "快捷控制") { MonitorRuntime.openQuick(context) },
         ))
         DisplayDivider(Modifier.padding(horizontal = Rhythm.inset))
-        val smart by remember { SmartPreferences.get(context).state }.collectAsState()
+        val smart by remember { SmartPreferences.get(context).state }.pageState()
         PreferenceRow(Glyph.Bolt, "智能记录", if (smart.enabled) "已选 ${smart.packages.size} 个" else "关闭", separator = false,
             onClick = onSmart)
     }
@@ -113,7 +109,7 @@ internal fun MonitoringAccessRequired(mode: WorkMode, onPermission: () -> Unit) 
 @Composable
 internal fun LiveNumbers(state: State<MonitorState>) {
     AdaptiveColumns(minCell = 120.dp, alignment = Alignment.Bottom) {
-        Column(Modifier.weight(1.15f)) {
+        Column(Modifier.weight(1.09f)) {
             Caption("实时帧率")
             FpsValue(state)
         }
@@ -131,7 +127,7 @@ private fun FpsValue(state: State<MonitorState>) {
 @Composable
 private fun PowerValue(state: State<MonitorState>) {
     Caption(if (state.field { it.power.direction } == PowerDirection.Charging) "充电功率" else "电池侧功耗")
-    InstrumentValue(state.field { it.power.watts }.number(2), "W", 34)
+    InstrumentValue(state.field { it.power.watts }.number(2), "W", 40)
 }
 
 @Composable

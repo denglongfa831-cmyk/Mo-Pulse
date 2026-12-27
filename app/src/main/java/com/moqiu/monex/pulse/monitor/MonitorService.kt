@@ -13,6 +13,8 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collectLatest
 import com.moqiu.monex.pulse.device.defaultPanelRate
 import com.moqiu.monex.pulse.permissions.MonitorRead
@@ -37,7 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MonitorService : Service() {
-    private val mode by lazy { PulsePreferences(this).state.value.mode }
+    private val mode by lazy { PulsePreferences.currentMode(this) }
     private val backend get() = requireNotNull(mode.backend())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var preferences: OverlayPreferences
@@ -62,8 +64,11 @@ class MonitorService : Service() {
     private val home by lazy { homePackage() }
     private var panelApp: Pair<ForegroundApp, Long>? = null
 
+    private val interactive = MutableStateFlow(true)
     private val screenOff = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context, intent: Intent) {
+            interactive.value = intent.action != Intent.ACTION_SCREEN_OFF
+            if (interactive.value) return
             panelApp = null
             val capture = CaptureRecorder.state.value
             if (capture.active) scope.launch { CaptureRecorder.pause(capture, SamplingState.Interference) }
@@ -72,7 +77,11 @@ class MonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        registerReceiver(screenOff, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
+        interactive.value = getSystemService(android.os.PowerManager::class.java).isInteractive
+        registerReceiver(screenOff, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }, RECEIVER_NOT_EXPORTED)
         preferences = OverlayPreferences.get(this)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(MONITOR_CHANNEL, "性能监测", NotificationManager.IMPORTANCE_LOW),
@@ -107,7 +116,7 @@ class MonitorService : Service() {
         scope.launch {
             var accessAt = 0L
             while (isActive) {
-                delay(500)
+                delay(if (interactive.value || CaptureRecorder.state.value.active) 500 else 2000)
                 if (MonitorRuntime.state.value.running) {
                     if (elapsedMs() >= accessAt) {
                         if (!requiredAccess()) break
@@ -119,8 +128,10 @@ class MonitorService : Service() {
                         CaptureRecorder.stop(false, expectedSession = capture.session)
                     }
                     if (capture.smart && capture.active) reconcileSmart()
-                    CaptureRecorder.clock()
-                    launch { CaptureRecorder.checkpoint() }
+                    if (capture.active) {
+                        CaptureRecorder.clock()
+                        launch { CaptureRecorder.checkpoint() }
+                    }
                     publishVisible()
                 }
             }
@@ -245,7 +256,7 @@ class MonitorService : Service() {
     }
 
     private fun verifyAndBegin() {
-        if (PulsePreferences(this).state.value.mode.admitsMonitor().not()) {
+        if (PulsePreferences.currentMode(this).admitsMonitor().not()) {
             failAndStop("未验证特权连接，未开启监测")
             return
         }
@@ -286,7 +297,7 @@ class MonitorService : Service() {
 
     private fun requiredAccess(): Boolean {
         val checks = ProfessionalAccess.read(this)
-        if (checks.confirmed && checks.systemReady && mode.admitsMonitor() && PulsePreferences(this).state.value.mode == mode) return true
+        if (checks.confirmed && checks.systemReady && mode.admitsMonitor() && PulsePreferences.currentMode(this) == mode) return true
         val problem = checks.missing().joinToString("、").ifEmpty { "专业模式确认" }
         failAndStop("请重新配置 $problem，监测已停止")
         return false
@@ -300,7 +311,7 @@ class MonitorService : Service() {
             next = null
             if (channel != null) {
                 try {
-                    FrameSampler(this, channel).run(::receiveFocus) { pulse ->
+                    FrameSampler(this, channel, interactive).run(::receiveFocus) { pulse ->
                         val at = SystemClock.elapsedRealtimeNanos()
                         scope.launch { receiveFrames(pulse, at) }
                     }
@@ -375,7 +386,9 @@ class MonitorService : Service() {
         if (!previous.running) return
         val (frames, power) = continuity.visible(SystemClock.elapsedRealtimeNanos())
         val hz = defaultPanelRate(this)
-        MonitorRuntime.set(previous.copy(seconds = (elapsedMs() - previous.startedAt) / 1000L,
+        val seconds = (elapsedMs() - previous.startedAt) / 1000L
+        if (previous.seconds == seconds && previous.frames == frames && previous.power == power && previous.refreshHz == hz) return
+        MonitorRuntime.set(previous.copy(seconds = seconds,
             frames = frames, power = power, refreshHz = hz))
         renderWindows()
     }
@@ -394,6 +407,10 @@ class MonitorService : Service() {
         scope.launch(Dispatchers.IO) {
             var checkpointAt = 0L
             while (isActive) {
+                if (!interactive.value && !CaptureRecorder.state.value.active) {
+                    freshNodes.set(null)
+                    interactive.first { it }
+                }
                 val begin = elapsedMs()
                 val reading = try {
                     val nodes = freshNodes.getAndSet(null)
@@ -420,6 +437,7 @@ class MonitorService : Service() {
             if (channel != null) {
                 try {
                     while (scope.isActive) {
+                        if (!interactive.value && !CaptureRecorder.state.value.active) interactive.first { it }
                         val started = elapsedMs()
                         val reading = channel.read(MonitorRead.Battery)
                         results.set(reading to SystemClock.elapsedRealtimeNanos())

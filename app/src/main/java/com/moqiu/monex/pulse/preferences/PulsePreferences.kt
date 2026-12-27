@@ -17,11 +17,18 @@ data class Preferences(
 )
 
 class PulsePreferences(context: Context) {
+    companion object {
+        fun currentMode(context: Context): WorkMode {
+            val name = context.getSharedPreferences("pulse_preferences", Context.MODE_PRIVATE).getString("mode", "")
+            return WorkMode.entries.find { it.name == name } ?: WorkMode.Normal
+        }
+    }
+
     private val storage = context.getSharedPreferences("pulse_preferences", Context.MODE_PRIVATE)
     private val mutable = MutableStateFlow(
         Preferences(
             welcomed = storage.getBoolean("welcomed", false),
-            mode = WorkMode.entries.find { it.name == storage.getString("mode", "") } ?: WorkMode.Normal,
+            mode = currentMode(context),
             theme = ThemeChoice.entries.find { it.name == storage.getString("theme", "") } ?: ThemeChoice.System,
             glass = storage.getBoolean("glass", true),
             reduceGlassOnScroll = storage.getBoolean("reduce_glass_on_scroll", true),

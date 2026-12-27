@@ -72,20 +72,16 @@ public class RecordingSession {
         }
     }
 
-    private static final class EncodedSample {
+    private final SampleBuffers buffers = new SampleBuffers();
+
+    private final class EncodedSample {
         final boolean isVideo;
         final ByteBuffer data;
         final MediaCodec.BufferInfo info;
 
         EncodedSample(ByteBuffer src, MediaCodec.BufferInfo srcInfo, boolean isVideo) {
             this.isVideo = isVideo;
-            ByteBuffer dup = src.duplicate();
-            dup.position(srcInfo.offset);
-            dup.limit(srcInfo.offset + srcInfo.size);
-            this.data = ByteBuffer.allocate(srcInfo.size);
-            this.data.put(dup);
-            this.data.flip();
-
+            this.data = buffers.copy(src, srcInfo.offset, srcInfo.size);
             this.info = new MediaCodec.BufferInfo();
             this.info.set(0, srcInfo.size, srcInfo.presentationTimeUs, srcInfo.flags);
         }
@@ -153,6 +149,7 @@ public class RecordingSession {
     private Thread audioThread;
     private Thread videoThread;
     private Thread muxerWriterThread;
+    private volatile int writerGeneration;
 
     private Uri outputUri;
 
@@ -1031,7 +1028,8 @@ public class RecordingSession {
         }
 
         final int expectedGen = sessionGeneration;
-        muxerWriterThread = new Thread(this::runMuxerWriterLoop, "MuxerWriterThread");
+        writerGeneration = expectedGen;
+        muxerWriterThread = new Thread(() -> runMuxerWriterLoop(expectedGen), "MuxerWriterThread");
         muxerWriterThread.start();
 
         videoThread = new Thread(() -> drainVideoEncoder(expectedGen), "VideoEncoderThread");
@@ -1102,10 +1100,14 @@ public class RecordingSession {
         }
     }
 
+    private void drainBuffers(ArrayDeque<EncodedSample> queue) {
+        while (!queue.isEmpty()) buffers.recycle(queue.removeFirst().data);
+    }
+
     private void clearPendingSamplesLocked() {
-        pendingVideoSamples.clear();
-        pendingAudioSamples.clear();
-        muxerWriteQueue.clear();
+        drainBuffers(pendingVideoSamples);
+        drainBuffers(pendingAudioSamples);
+        drainBuffers(muxerWriteQueue);
         pendingVideoBytes = 0L;
         pendingAudioBytes = 0L;
         muxerWriteQueueBytes = 0L;
@@ -1186,7 +1188,7 @@ public class RecordingSession {
             pendingAudioFormat = null;
             audioTrackAbandoned = true;
             audioDrainCompleted = true;
-            pendingAudioSamples.clear();
+            drainBuffers(pendingAudioSamples);
             pendingAudioBytes = 0L;
             needSync = maybeStartMuxerLocked();
         }
@@ -1217,6 +1219,7 @@ public class RecordingSession {
         while (pendingVideoBytes + sample.info.size > MAX_MUXER_QUEUE_BYTES && !pendingVideoSamples.isEmpty()) {
             EncodedSample dropped = pendingVideoSamples.pollFirst();
             if (dropped != null) {
+                buffers.recycle(dropped.data);
                 pendingVideoBytes = Math.max(0L, pendingVideoBytes - dropped.info.size);
             }
         }
@@ -1228,6 +1231,7 @@ public class RecordingSession {
         while (pendingAudioBytes + sample.info.size > MAX_PENDING_AUDIO_BYTES && !pendingAudioSamples.isEmpty()) {
             EncodedSample dropped = pendingAudioSamples.pollFirst();
             if (dropped != null) {
+                buffers.recycle(dropped.data);
                 pendingAudioBytes = Math.max(0L, pendingAudioBytes - dropped.info.size);
             }
         }
@@ -1267,7 +1271,7 @@ public class RecordingSession {
             if (audioTrackIndex == -1) {
                 audioTrackAbandoned = true;
                 pendingAudioFormat = null;
-                pendingAudioSamples.clear();
+                drainBuffers(pendingAudioSamples);
                 pendingAudioBytes = 0L;
             }
         }
@@ -1301,6 +1305,7 @@ public class RecordingSession {
                 && (pendingVideoSamples.peekFirst().info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) == 0) {
             EncodedSample dropped = pendingVideoSamples.pollFirst();
             if (dropped != null) {
+                buffers.recycle(dropped.data);
                 pendingVideoBytes = Math.max(0L, pendingVideoBytes - dropped.info.size);
             }
         }
@@ -1311,7 +1316,7 @@ public class RecordingSession {
                 && (pendingVideoSamples.peekFirst().info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
 
         if (audioTrackIndex == -1) {
-            pendingAudioSamples.clear();
+            drainBuffers(pendingAudioSamples);
             pendingAudioBytes = 0L;
         }
 
@@ -1346,6 +1351,7 @@ public class RecordingSession {
     private void enqueueToWriterLocked(EncodedSample sample) {
         int trackIndex = sample.isVideo ? videoTrackIndex : audioTrackIndex;
         if (!muxerStarted || (muxer == null && replay == null) || trackIndex == -1 || sample.info.size <= 0) {
+            buffers.recycle(sample.data);
             return;
         }
         // Keep monotonic capture time until both independent output clocks have consumed it.
@@ -1371,14 +1377,16 @@ public class RecordingSession {
         boolean needSync = false;
         synchronized (muxerLock) {
             if (expectedGen != sessionGeneration || writerAbortRequested || writerFailed || (muxer == null && replay == null)) {
+                buffers.recycle(sample.data);
                 return;
             }
             if (muxerStarted) {
                 int trackIndex = sample.isVideo ? videoTrackIndex : audioTrackIndex;
                 if (trackIndex == -1) {
+                    buffers.recycle(sample.data);
                     return;
                 }
-                while ((muxerWriteQueueBytes + sample.info.size > MAX_MUXER_QUEUE_BYTES
+                while (((!muxerWriteQueue.isEmpty() && muxerWriteQueueBytes + sample.info.size > MAX_MUXER_QUEUE_BYTES)
                         || muxerWriteQueue.size() >= MAX_MUXER_QUEUE_ITEMS)
                         && !writerAbortRequested && !writerFailed
                         && expectedGen == sessionGeneration
@@ -1387,10 +1395,12 @@ public class RecordingSession {
                         muxerLock.wait(20L);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
+                        buffers.recycle(sample.data);
                         return;
                     }
                 }
                 if (expectedGen != sessionGeneration || writerAbortRequested || writerFailed || !muxerStarted) {
+                    buffers.recycle(sample.data);
                     return;
                 }
                 enqueueToWriterLocked(sample);
@@ -1413,15 +1423,15 @@ public class RecordingSession {
                 if (!audioTrackAbandoned && audioTrackIndex != -1) {
                     enqueuePendingAudioLocked(sample);
                     needSync = maybeStartMuxerLocked();
-                }
-            }
+                } else buffers.recycle(sample.data);
+            } else buffers.recycle(sample.data);
         }
         if (needSync) {
             requestVideoSyncFrame();
         }
     }
 
-    private void runMuxerWriterLoop() {
+    private void runMuxerWriterLoop(int generation) {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE);
         } catch (Throwable ignored) {}
@@ -1430,7 +1440,7 @@ public class RecordingSession {
         while (true) {
             EncodedSample sample;
             synchronized (muxerLock) {
-                while (!writerAbortRequested && !writerFailed
+                while (generation == writerGeneration && !writerAbortRequested && !writerFailed
                         && (muxerWriteQueue.isEmpty() || !muxerStarted)) {
                     if (writerStopRequested && (muxerWriteQueue.isEmpty() || !muxerStarted)) {
                         return;
@@ -1442,7 +1452,7 @@ public class RecordingSession {
                         return;
                     }
                 }
-                if (writerAbortRequested || writerFailed) {
+                if (generation != writerGeneration || writerAbortRequested || writerFailed) {
                     return;
                 }
                 sample = muxerWriteQueue.pollFirst();
@@ -1453,45 +1463,62 @@ public class RecordingSession {
             }
 
             if (sample == null) continue;
-            int trackIndex = sample.isVideo ? videoTrackIndex : audioTrackIndex;
-            if (trackIndex == -1) continue;
-
-            synchronized (muxerIoLock) {
-                if (!muxerStarted || writerAbortRequested) return;
-                long raw = sample.info.presentationTimeUs;
-                boolean key = sample.isVideo && (sample.info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
-                if (muxer != null) {
-                    long pts = movieClock.timestamp(raw, sample.isVideo, key);
-                    if (pts >= 0) try {
-                        if (!movieStarted) {
-                            movieVideo = muxer.addTrack(videoFormat);
-                            movieAudio = audioFormat == null ? -1 : muxer.addTrack(audioFormat);
-                            muxer.start();
-                            movieStarted = true;
-                        }
-                        sample.info.presentationTimeUs = pts;
-                        muxer.writeSampleData(sample.isVideo ? movieVideo : movieAudio, sample.data, sample.info);
-                        if (sample.isVideo) writtenVideoFrames++;
-                    } catch (RuntimeException e) {
-                        Log.e(TAG, "Movie write failed", e);
-                        movieClock.disable();
-                        control.post(onMovieFailure);
-                    }
+            try {
+                writeSample(sample, generation);
+            } catch (RuntimeException e) {
+                synchronized (muxerLock) {
+                    if (generation != writerGeneration) return;
+                    writerFailed = true;
+                    muxerLock.notifyAll();
                 }
-                if (replay != null) {
-                    long pts = replayClock.timestamp(raw, sample.isVideo, key);
-                    if (pts >= 0) try {
-                        replay.setVideoFormat(videoFormat);
-                        replay.setAudioFormat(audioFormat);
-                        sample.info.presentationTimeUs = pts;
-                        sample.data.rewind();
-                        replay.write(sample.isVideo, sample.data, sample.info);
-                    } catch (Exception e) {
-                        Log.e(TAG, "Replay cache failed", e);
-                        replay.setFailed(true);
-                        replayClock.disable();
-                        control.post(onReplayFailure);
+                Log.e(TAG, "Sample writer stopped", e);
+                postStopOnFatalError();
+                return;
+            } finally {
+                buffers.recycle(sample.data);
+            }
+        }
+    }
+
+    private void writeSample(EncodedSample sample, int generation) {
+        int trackIndex = sample.isVideo ? videoTrackIndex : audioTrackIndex;
+        if (trackIndex == -1) return;
+
+        synchronized (muxerIoLock) {
+            if (generation != writerGeneration || !muxerStarted || writerAbortRequested) return;
+            long raw = sample.info.presentationTimeUs;
+            boolean key = sample.isVideo && (sample.info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+            if (muxer != null) {
+                long pts = movieClock.timestamp(raw, sample.isVideo, key);
+                if (pts >= 0) try {
+                    if (!movieStarted) {
+                        movieVideo = muxer.addTrack(videoFormat);
+                        movieAudio = audioFormat == null ? -1 : muxer.addTrack(audioFormat);
+                        muxer.start();
+                        movieStarted = true;
                     }
+                    sample.info.presentationTimeUs = pts;
+                    muxer.writeSampleData(sample.isVideo ? movieVideo : movieAudio, sample.data, sample.info);
+                    if (sample.isVideo) writtenVideoFrames++;
+                } catch (RuntimeException e) {
+                    Log.e(TAG, "Movie write failed", e);
+                    movieClock.disable();
+                    control.post(onMovieFailure);
+                }
+            }
+            if (replay != null && !replay.getFailed()) {
+                long pts = replayClock.timestamp(raw, sample.isVideo, key);
+                if (pts >= 0) try {
+                    replay.setVideoFormat(videoFormat);
+                    replay.setAudioFormat(audioFormat);
+                    sample.info.presentationTimeUs = pts;
+                    sample.data.rewind();
+                    replay.write(sample.isVideo, sample.data, sample.info);
+                } catch (Exception e) {
+                    Log.e(TAG, "Replay cache failed", e);
+                    replay.setFailed(true);
+                    replayClock.disable();
+                    control.post(onReplayFailure);
                 }
             }
         }
@@ -1640,30 +1667,33 @@ public class RecordingSession {
                     if (needSync) requestVideoSyncFrame();
                 } else if (outputIndex >= 0) {
                     boolean isEos = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
-                    ByteBuffer outputBuffer = encoder.getOutputBuffer(outputIndex);
+                    try {
+                        ByteBuffer outputBuffer = encoder.getOutputBuffer(outputIndex);
 
-                    if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                        bufferInfo.size = 0;
-                    }
+                        if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                            bufferInfo.size = 0;
+                        }
 
-                    if (!isPaused.get() && expectedGen == sessionGeneration && outputBuffer != null && bufferInfo.size > 0) {
-                        long monoPtsUs = normalizeVideoToMonotonicUs(bufferInfo.presentationTimeUs);
-                        if (replay != null) {
-                            if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) lastSyncUs = monoPtsUs;
-                            else if (monoPtsUs - lastSyncUs > 1_250_000L) {
-                                requestVideoSyncFrame();
-                                lastSyncUs = monoPtsUs;
+                        if (!isPaused.get() && expectedGen == sessionGeneration && outputBuffer != null && bufferInfo.size > 0) {
+                            long monoPtsUs = normalizeVideoToMonotonicUs(bufferInfo.presentationTimeUs);
+                            if (replay != null) {
+                                if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) lastSyncUs = monoPtsUs;
+                                else if (monoPtsUs - lastSyncUs > 1_250_000L) {
+                                    requestVideoSyncFrame();
+                                    lastSyncUs = monoPtsUs;
+                                }
                             }
+                            bufferInfo.presentationTimeUs = monoPtsUs;
+                            EncodedSample sample = new EncodedSample(outputBuffer, bufferInfo, true);
+                            if (firstVideoMonoUs == -1L) {
+                                firstVideoMonoUs = monoPtsUs;
+                            }
+                            handleEncodedSample(expectedGen, sample);
+                            videoFrameCount++;
                         }
-                        bufferInfo.presentationTimeUs = monoPtsUs;
-                        EncodedSample sample = new EncodedSample(outputBuffer, bufferInfo, true);
-                        if (firstVideoMonoUs == -1L) {
-                            firstVideoMonoUs = monoPtsUs;
-                        }
-                        handleEncodedSample(expectedGen, sample);
-                        videoFrameCount++;
+                    } finally {
+                        encoder.releaseOutputBuffer(outputIndex, false);
                     }
-                    encoder.releaseOutputBuffer(outputIndex, false);
                     if (isEos) {
                         Log.d(TAG, "Video encoder EOS reached");
                         break;
@@ -2036,15 +2066,18 @@ public class RecordingSession {
                 }
             } else if (outputIndex >= 0) {
                 boolean isEos = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
-                ByteBuffer outputBuffer = encoder.getOutputBuffer(outputIndex);
-                if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                    bufferInfo.size = 0;
+                try {
+                    ByteBuffer outputBuffer = encoder.getOutputBuffer(outputIndex);
+                    if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                        bufferInfo.size = 0;
+                    }
+                    if (!isPaused.get() && expectedGen == sessionGeneration && outputBuffer != null && bufferInfo.size > 0) {
+                        EncodedSample sample = new EncodedSample(outputBuffer, bufferInfo, false);
+                        handleEncodedSample(expectedGen, sample);
+                    }
+                } finally {
+                    encoder.releaseOutputBuffer(outputIndex, false);
                 }
-                if (!isPaused.get() && expectedGen == sessionGeneration && outputBuffer != null && bufferInfo.size > 0) {
-                    EncodedSample sample = new EncodedSample(outputBuffer, bufferInfo, false);
-                    handleEncodedSample(expectedGen, sample);
-                }
-                encoder.releaseOutputBuffer(outputIndex, false);
                 if (isEos) {
                     if (waitForEos) {
                         Log.d(TAG, "Audio encoder EOS reached");
@@ -2079,10 +2112,14 @@ public class RecordingSession {
     public void stop() {
         synchronized (sessionLifecycleLock) {
             if (!released.compareAndSet(false, true)) return;
-            shutdownEncoders(false);
-            if (replay != null) replay.close();
-            finishMovie(false);
-            try { mediaProjection.stop(); } catch (Exception ignored) {}
+            try {
+                shutdownEncoders(false);
+            } finally {
+                if (replay != null) replay.close();
+                buffers.clear();
+                finishMovie(false);
+                try { mediaProjection.stop(); } catch (Exception ignored) {}
+            }
         }
     }
 
@@ -2201,6 +2238,7 @@ public class RecordingSession {
             if (writer.isAlive()) {
                 Log.w(TAG, "MuxerWriterThread did not finish within " + joinTimeoutMs + "ms; aborting queue");
                 synchronized (muxerLock) {
+                    writerGeneration = -1;
                     writerAbortRequested = true;
                     muxerLock.notifyAll();
                 }

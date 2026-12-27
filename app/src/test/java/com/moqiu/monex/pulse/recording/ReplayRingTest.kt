@@ -93,4 +93,62 @@ class ReplayRingTest {
         assertFalse(state.active)
         assertEquals("高能回放待命中", state.subtitle)
     }
+
+    @Test fun interleavedPacketsMergeWithoutUnconfirmedTailOrStaleBytes() {
+        ReplayRing(temp.root, 120, blockSize = 257, requireFocus = true).use { ring ->
+            val expected = mutableListOf<Pair<Long, Boolean>>()
+            repeat(4000) { i ->
+                val ts = i * 25L
+                ring.add(ts + 20, video = false)
+                ring.add(ts, key = i % 30 == 0)
+                expected += ts * 1000 to true
+                if (i < 3999) expected += (ts + 20) * 1000 to false
+            }
+            ring.focus(true)
+            ring.add(100000)
+            val first = checkNotNull(ring.snapshot())
+            val next = checkNotNull(ring.snapshot())
+            first.close()
+            first.close()
+            ring.close()
+            next.use {
+                assertEquals(expected, it.frames.map { f -> f.pts to f.video })
+                assertEquals(expected.size.toLong(), it.sizeBytes)
+                assertEquals(1, it.largest)
+                assertTrue(it.hasAudio)
+                val scratch = ByteBuffer.allocateDirect(10)
+                for (frame in it.frames) {
+                    frame.read(scratch)
+                    assertEquals((frame.pts / 1000).toByte(), scratch.get())
+                }
+            }
+        }
+    }
+
+    @Test fun batchedReaderUsesOffsetsAcrossBlocksAndFocusGaps() {
+        ReplayRing(temp.root, 15, blockSize = 11, requireFocus = true).use { ring ->
+            ring.add(1, true)
+            ring.add(2)
+            ring.focus(true)
+            ring.add(3)
+            ring.focus(false)
+            ring.add(4, true)
+            ring.add(6, video = false)
+            ring.add(5)
+            repeat(15) { ring.add(7L + it) }
+            ring.focus(true)
+            checkNotNull(ring.snapshot()).use { clip ->
+                val buffer = ByteBuffer.allocateDirect(5)
+                val seen = mutableListOf<Int>()
+                var packed = false
+                clip.readSamples(buffer) { frame, offset ->
+                    if (offset > 0) packed = true
+                    assertTrue(offset + frame.size <= buffer.limit())
+                    seen += buffer.get(offset).toInt()
+                }
+                assertTrue(packed)
+                assertEquals((1..21).filter { it != 3 }, seen)
+            }
+        }
+    }
 }

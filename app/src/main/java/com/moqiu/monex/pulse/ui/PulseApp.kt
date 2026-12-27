@@ -56,7 +56,7 @@ internal enum class Tab(val label: String, val icon: SfSymbol) {
 }
 
 private enum class Route(val label: String) {
-    Main(""), Smart("智能记录"), SmartApps("指定应用"), Settings("设置"), Permission("权限管理"), About("详情说明"), License("开源许可证"), Safety("显示安全保护"), Schemes("我的显示方案"), Overlay("悬浮监视窗"), Hud("悬浮监视窗设置"), Glass("液态玻璃效果"), Chart("性能曲线"), MonitorDetails("详细参数"), RecordDetail("性能报告"),
+    Main(""), Smart("智能记录"), SmartApps("指定应用"), Settings("设置"), Permission("权限管理"), About("关于MoPulse"), License("开源许可证"), Safety("显示安全保护"), Schemes("我的显示方案"), Overlay("悬浮监视窗"), Hud("悬浮监视窗设置"), Glass("液态玻璃效果"), Chart("性能曲线"), MonitorDetails("详细参数"), RecordDetail("性能报告"),
 }
 
 private enum class Modal { Appearance, Reset }
@@ -252,7 +252,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                         else MonitoringAccessRequired(mode) { permissionPage(Route.Hud) }
                                     }
                                     Tab.Records.name -> {
-                                        if (permissions.verified(mode)) RecordsPage(comparisonSeed, onComparisonSeedConsumed = { comparisonSeed = null }) {
+                                        if (permissions.verified(mode)) RecordsPage(scrolls.getValue(key), comparisonSeed, onComparisonSeedConsumed = { comparisonSeed = null }) {
                                             if (selectedRecord != it) {
                                                 holder.removeState(Route.RecordDetail.name)
                                                 resetScroll(Route.RecordDetail)
@@ -393,12 +393,12 @@ private fun PulseScenes(
                                         (motion.phase == BackPhase.Idle || motion.phase == BackPhase.Fading)
                                     ) select(next)
                                 },
-                                compactProgress = navigation.compactProgress, compactSize = 44.dp,
+                                compactProgress = navigation.compactProgress, compactSize = 48.dp,
                                 modifier = Modifier.align(Alignment.BottomCenter)
                                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                                     .windowInsetsPadding(WindowInsets.systemGestures.only(WindowInsetsSides.Horizontal))
                                     .imePadding().padding(horizontal = Rhythm.page, vertical = 8.dp)
-                                    .widthIn(max = 420.dp).fillMaxWidth(),
+                                    .widthIn(max = 448.dp).fillMaxWidth(),
                             )
                         }
                     },

@@ -1,8 +1,4 @@
 
-org.jetbrains.compose.animation:animation-android:1.12.0 / META-INF/org/jetbrains/compose/animation/animation/LICENSE.txt
-org.jetbrains.compose.animation:animation-core-android:1.12.0 / META-INF/org/jetbrains/compose/animation/animation-core/LICENSE.txt
-org.jetbrains.compose.foundation:foundation-android:1.12.0 / META-INF/org/jetbrains/compose/foundation/foundation/LICENSE.txt
-org.jetbrains.compose.foundation:foundation-layout-android:1.12.0 / META-INF/org/jetbrains/compose/foundation/foundation-layout/LICENSE.txt
 org.jetbrains.compose.runtime:runtime-android:1.12.0 / META-INF/org/jetbrains/compose/runtime/runtime/LICENSE.txt
 org.jetbrains.compose.runtime:runtime-saveable-android:1.12.0 / META-INF/org/jetbrains/compose/runtime/runtime-saveable/LICENSE.txt
 org.jetbrains.compose.ui:ui-android:1.12.0 / META-INF/org/jetbrains/compose/ui/ui/LICENSE.txt

@@ -12,7 +12,9 @@ import android.widget.Toast
 import java.io.Closeable
 import java.io.IOException
 import java.nio.ByteBuffer
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 internal class ReplayOutput(context: Context, private val seconds: Long) : Closeable {
@@ -61,8 +63,12 @@ internal class ReplayOutput(context: Context, private val seconds: Long) : Close
             clip.close()
             return toast("回放缓冲中")
         }
-        val audio = (if (latest == null) previousAudio else audioFormat)?.takeIf { clip.frames.any { frame -> !frame.video } }
-        inFlight.incrementAndGet()
+        val audio = (if (latest == null) previousAudio else audioFormat)?.takeIf { clip.hasAudio }
+        if (inFlight.incrementAndGet() > 3) {
+            inFlight.decrementAndGet()
+            clip.close()
+            return toast("回放保存中，请稍后再试")
+        }
         exports.execute {
             try {
                 clip.use { if (!cancelled) publish(it, video, audio) }
@@ -77,7 +83,7 @@ internal class ReplayOutput(context: Context, private val seconds: Long) : Close
     }
 
     private fun publish(clip: ReplayRing.Clip, video: MediaFormat, audio: MediaFormat?) {
-        if (Environment.getExternalStorageDirectory().usableSpace < clip.frames.sumOf { it.size.toLong() } +
+        if (Environment.getExternalStorageDirectory().usableSpace < clip.sizeBytes +
             (32L shl 20)) throw IOException("Low storage")
         val resolver = app.contentResolver
         val values = ContentValues().apply {
@@ -96,13 +102,12 @@ internal class ReplayOutput(context: Context, private val seconds: Long) : Close
                     val v = muxer.addTrack(video)
                     val a = audio?.let { muxer.addTrack(it) }
                     muxer.start()
-                    val data = ByteBuffer.allocateDirect(clip.frames.maxOf { it.size })
+                    val data = exportBuffer(maxOf(128 * 1024, clip.largest))
                     val info = MediaCodec.BufferInfo()
-                    for (frame in clip.frames) {
+                    clip.readSamples(data) { frame, offset ->
                         if (cancelled) throw IOException("Task removed")
-                        val track = if (frame.video) v else a ?: continue
-                        frame.read(data)
-                        info.set(0, frame.size, frame.pts - clip.origin,
+                        val track = if (frame.video) v else a ?: return@readSamples
+                        info.set(offset, frame.size, frame.pts - clip.origin,
                             if (frame.key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                         muxer.writeSampleData(track, data, info)
                     }
@@ -130,7 +135,17 @@ internal class ReplayOutput(context: Context, private val seconds: Long) : Close
 
     companion object {
         // Serialize pending-row recovery and exports across successive sessions.
-        private val exports = Executors.newSingleThreadExecutor()
+        private val exports = ThreadPoolExecutor(1, 1, 20, TimeUnit.SECONDS,
+            LinkedBlockingQueue()).apply { allowCoreThreadTimeOut(true) }
+
+        // Accessed only on the serial exporter. Idle thread expiry frees its scratch space.
+        private val scratch = ThreadLocal<ByteBuffer>()
+        private fun exportBuffer(size: Int): ByteBuffer {
+            scratch.get()?.let { if (it.capacity() >= size) return it }
+            return ByteBuffer.allocateDirect(size).also {
+                if (size <= 1024 * 1024) scratch.set(it)
+            }
+        }
         private val inFlight = AtomicInteger()
 
         fun recover(context: Context) {

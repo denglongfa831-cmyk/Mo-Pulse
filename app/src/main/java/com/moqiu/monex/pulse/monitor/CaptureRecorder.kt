@@ -69,6 +69,7 @@ internal object CaptureRecorder {
     val state = mutable.asStateFlow()
     private val listed = MutableStateFlow<List<CaptureItem>>(emptyList())
     val history = listed.asStateFlow()
+    private var historyLoaded = false
     private lateinit var storage: CaptureStorage
     private var start = 0L
     private var lastClockWrite = 0L
@@ -78,7 +79,8 @@ internal object CaptureRecorder {
     fun clock() {
         val now = elapsedMs()
         mutable.update { current ->
-            if (!current.active) current else current.copy(seconds = maxOf(current.seconds, current.durationAt(now) / 1000))
+            val seconds = current.durationAt(now) / 1000
+            if (!current.active || current.seconds >= seconds) current else current.copy(seconds = seconds)
         }
     }
 
@@ -96,7 +98,27 @@ internal object CaptureRecorder {
         val store = CaptureStorage(context.applicationContext)
         store.recover()
         storage = store
-        listed.value = store.history()
+    }
+
+    // Recovery runs at startup. Defer the correlated statistics queries until a list is shown.
+    suspend fun loadHistory(context: Context) = withContext(worker) {
+        runCatching {
+            initialize(context)
+            if (!historyLoaded) {
+                listed.value = storage.history()
+                historyLoaded = true
+            }
+        }.onFailure(::report)
+        Unit
+    }
+
+    private fun refreshFinished(id: String) {
+        if (!historyLoaded) return
+        val item = storage.history(id).singleOrNull() ?: return
+        val rows = listed.value.toMutableList()
+        val index = rows.indexOfFirst { it.startedAt <= item.startedAt }
+        rows.add(if (index < 0) rows.size else index, item)
+        listed.value = rows
     }
 
     suspend fun restore(context: Context) = withContext(worker) {
@@ -232,7 +254,7 @@ internal object CaptureRecorder {
             runCatching { storage.finish(session, current.durationAt(elapsedMs()), true) }
             report(e)
             mutable.value = mutable.value.copy(session = null)
-            runCatching { listed.value = storage.history() }
+            runCatching { refreshFinished(session) }
         }
     }
 
@@ -254,7 +276,7 @@ internal object CaptureRecorder {
             while (pending.isNotEmpty()) append(id, pending.removeFirst())
             val saved = storage.finish(id, duration, interrupted)
             mutable.value = CaptureState(message = if (saved) null else "未获取有效性能数据")
-            listed.value = storage.history()
+            if (saved) refreshFinished(id)
         }.onFailure {
             report(it)
             mutable.value = mutable.value.copy(session = null)
@@ -274,14 +296,22 @@ internal object CaptureRecorder {
             runCatching {
                 initialize(context)
                 storage.annotate(id, title, notes, favorite)
-                listed.value = storage.history()
+                if (historyLoaded) {
+                    listed.value = listed.value.map {
+                        if (it.id == id) it.copy(title = title.trim().take(100), notes = notes.trim().take(3000), favorite = favorite)
+                        else it
+                    }
+                } else {
+                    listed.value = storage.history()
+                    historyLoaded = true
+                }
             }.isSuccess
         }
 
     suspend fun delete(context: Context, ids: Set<String>): Boolean = withContext(worker) {
         runCatching {
             initialize(context)
-            storage.remove(ids).also { if (it) listed.value = storage.history() }
+            storage.remove(ids).also { if (it) listed.value = listed.value.filterNot { row -> row.id in ids } }
         }.getOrElse { report(it); false }
     }
 
@@ -511,11 +541,11 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
         } finally { db.endTransaction() }
     }
 
-    fun history(): List<CaptureItem> = readableDatabase.rawQuery("""
+    fun history(id: String? = null): List<CaptureItem> = readableDatabase.rawQuery("""
         SELECT ${itemColumns(false)} FROM captures c
-        WHERE c.state!='active' AND $captureHasData
+        WHERE c.state!='active' AND $captureHasData ${if (id == null) "" else "AND c.id=?"}
         ORDER BY c.created_at DESC, c.rowid DESC
-    """.trimIndent(), null).use { c -> buildList { while (c.moveToNext()) add(readItem(c)) } }
+    """.trimIndent(), id?.let { arrayOf(it) }).use { c -> buildList { while (c.moveToNext()) add(readItem(c)) } }
 
     fun detail(id: String, plots: Boolean = true, raw: Boolean = false, rawPlot: Boolean = raw): CaptureDetail? {
         val filter = frameFilter(raw)

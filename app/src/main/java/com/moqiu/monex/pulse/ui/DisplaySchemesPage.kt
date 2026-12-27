@@ -35,7 +35,7 @@ internal fun DisplaySchemesPage(
         val change = pendingDisplayChange(display, scheme.size, effectiveDpi)
         val available = effectiveDpi?.validDensity() == true
         Panel {
-            SectionTitle(scheme.name, if (available && change.isEmpty) "当前生效" else null)
+            SectionTitle(scheme.name, if (available && change.isEmpty) "当前" else null)
             val details = if (scheme.autoDpi) "${scheme.size} · 自动 DPI" else displayParameters(scheme.size, scheme.dpi)
             Txt(details, color = palette.link)
             if (!available) Caption("无法计算有效的 DPI")

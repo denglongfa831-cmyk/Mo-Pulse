@@ -47,7 +47,7 @@ internal fun DisplayPage(
     Module("分辨率与 DPI", if (safety.capability.canChangeSize) null else "只读") {
         val changed = !targets.change.isEmpty
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            InfoRow("当前生效", displayParameters(display.naturalLogicalSize, display.logicalDpi.value))
+            InfoRow("当前", displayParameters(display.naturalLogicalSize, display.logicalDpi.value))
             if (display.naturalLogicalSize == null) Caption(display.logicalSize.reason)
             if (display.logicalDpi.value == null) Caption(display.logicalDpi.reason)
         }
@@ -68,7 +68,7 @@ internal fun DisplayPage(
             draft.autoDpi = !draft.autoDpi
         }
         if (!draft.autoDpi) {
-            DisplayGroupRow("手动输入 DPI", Glyph.Edit) { sheet = "dpi" }
+            DisplayGroupRow("手动DPI", Glyph.Edit) { sheet = "dpi" }
             if (range != null && targets.dpi != null) {
                 DisplayDensitySlider(targets.dpi, range, enabled = true) { draft.manualDpi = it }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -85,14 +85,14 @@ internal fun DisplayPage(
         AdaptiveColumns {
             Action("撤销选择", Modifier.weight(1f), enabled = draft.preset != null || draft.custom != null ||
                 draft.autoDpi || draft.manualDpi != null) { draft.reset(DisplayRestore.All) }
-            Action("应用修改", Modifier.weight(1f), enabled = ready, prominent = true) { preview = true }
+            Action("应用", Modifier.weight(1f), enabled = ready, prominent = true) { preview = true }
         }
     }
     safety.notice?.let { GlassNotice(it) }
     if (!targets.change.isEmpty && !safety.capability.canChangeSize && !safety.busy && !safety.recoveryRequired) {
         Caption(safety.capability.reason)
     }
-    if (safety.recoveryRequired) Action("恢复安全事务", onClick = controls::recover)
+    if (safety.recoveryRequired) Action("恢复显示设置", onClick = controls::recover)
     DisplayCard {
         ReportRowAction("恢复分辨率与 DPI", Glyph.Reset,
             enabled = canRestoreDisplay(DisplayRestore.All, original, safety) && !rateState.writing) {
@@ -101,7 +101,7 @@ internal fun DisplayPage(
         DisplayDivider(Modifier.padding(horizontal = Rhythm.inset))
         DisplayGroupRow("我的显示方案", Glyph.Layers, "$schemeCount 个", highlight = true, onClick = openSchemes)
         DisplayDivider(Modifier.padding(horizontal = Rhythm.inset))
-        DisplayGroupRow("面板与原始参数", Glyph.Info, expanded = advanced) { advanced = !advanced }
+        DisplayGroupRow("屏幕参数", Glyph.Info, expanded = advanced) { advanced = !advanced }
         AnimatedVisibility(advanced, enter = expandVertically(motion()) + fadeIn(motion()),
             exit = shrinkVertically(motion()) + fadeOut(motion())) {
             Column(Modifier.padding(horizontal = 15.dp, vertical = 8.dp)) {

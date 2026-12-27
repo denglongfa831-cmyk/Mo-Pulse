@@ -12,8 +12,8 @@ android {
         applicationId = "com.moqiu.monex.pulse"
         minSdk = 33
         targetSdk = 37
-        versionCode = 222
-        versionName = "2.1.9Beta3"
+        versionCode = 223
+        versionName = "2.1.9"
     }
 
     buildFeatures {
@@ -30,6 +30,8 @@ android {
     defaultConfig.ndk.abiFilters += providers.gradleProperty("emulatorAbi").orElse("arm64-v8a").get()
 
     packaging.resources.merges += setOf("META-INF/LICENSE*", "META-INF/NOTICE*")
+    // The ADB libraries do not use Picnic. These parameter tables survive R8 as Java resources.
+    packaging.resources.excludes += listOf(1, 3, 5).map { "org/bouncycastle/pqc/crypto/picnic/lowmcL$it.bin.properties" }
 
     signingConfigs {
         create("mopulse") {

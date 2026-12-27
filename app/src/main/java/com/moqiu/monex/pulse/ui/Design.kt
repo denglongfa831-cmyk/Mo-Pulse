@@ -304,7 +304,7 @@ internal fun Module(title: String, detail: String? = null, content: @Composable 
 internal enum class Glyph {
     Pulse, Home, Screen, Record, Settings, Shield, Battery, Bolt, Rate, Layers, Arrow,
     Back, Close, Check, Info, Theme, Drop, Bell, Cloud, Switch, Folder, Lock, Code, External,
-    Device, More, Star, Edit, Compare, Export, Trash, Search, Filter, Expand, Reset, Picture,
+    Device, More, Star, Edit, Compare, Export, Trash, Search, Filter, Expand, Reset, Picture, Video, Play, Pause, Stop,
 }
 
 @Composable
@@ -327,6 +327,10 @@ private fun DrawScope.paintIcon(glyph: Glyph, color: Color) {
     fun box(x: Float, y: Float, width: Float, height: Float, round: Float) =
         drawRoundRect(color, o(x, y), Size(width * t, height * t), androidx.compose.ui.geometry.CornerRadius(round * t), style = stroke)
     when (glyph) {
+        Glyph.Video -> { ring(12f, 12f, 9f); ring(12f, 12f, 4.5f) }
+        Glyph.Play -> line(7f, 4f, 20f, 12f, 7f, 20f, 7f, 4f)
+        Glyph.Pause -> { line(8f, 5f, 8f, 19f); line(16f, 5f, 16f, 19f) }
+        Glyph.Stop -> box(5f, 5f, 14f, 14f, 3f)
         Glyph.Pulse -> line(2f, 12f, 6f, 12f, 9.5f, 5f, 13.2f, 19f, 16.1f, 10f, 18f, 12f, 22f, 12f)
         Glyph.Home -> { line(3f, 10f, 12f, 3f, 21f, 10f, 20f, 10f, 20f, 20f, 4f, 20f, 4f, 10f); line(10f, 20f, 10f, 14f, 14f, 14f, 14f, 20f) }
         Glyph.Screen -> { box(2.8f, 4f, 18.4f, 13f, 2f); line(8f, 21f, 16f, 21f); line(12f, 17f, 12f, 21f) }

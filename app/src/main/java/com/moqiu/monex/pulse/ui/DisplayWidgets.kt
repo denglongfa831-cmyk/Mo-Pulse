@@ -171,7 +171,7 @@ internal fun DisplayRestoreMenu(canRestore: (DisplayRestore) -> Boolean, onResto
 
 @Composable
 internal fun DisplayApplyButton(enabled: Boolean, onClick: () -> Unit) =
-    Action("应用修改", Modifier.fillMaxWidth(), enabled, prominent = true, onClick = onClick)
+    Action("应用", Modifier.fillMaxWidth(), enabled, prominent = true, onClick = onClick)
 
 @Composable
 internal fun DisplayModal(

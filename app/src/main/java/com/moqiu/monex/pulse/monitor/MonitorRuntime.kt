@@ -87,8 +87,11 @@ internal object MonitorRuntime : PerformanceMonitor {
     fun add(sample: MonitorSample) {
         val cutoff = maxOf(sample.elapsedNs, cached.lastOrNull()?.elapsedNs ?: 0L) - 120_000_000_000L
         while (cached.isNotEmpty() && (cached.first().elapsedNs < cutoff || cached.size >= 360)) cached.removeFirst()
-        cached.addLast(sample)
-        mutableChart.value = cached.sortedBy(MonitorSample::elapsedNs)
+        // Independent readers may deliver one older sample. Preserve stable ties.
+        var index = cached.size
+        while (index > 0 && cached[index - 1].elapsedNs > sample.elapsedNs) index--
+        cached.add(index, sample)
+        mutableChart.value = cached.toList()
         stream.tryEmit(sample)
     }
 

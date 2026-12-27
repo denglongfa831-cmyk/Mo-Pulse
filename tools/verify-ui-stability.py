@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 PACKAGE = "com.moqiu.monex.pulse"
 ACTIVITY = PACKAGE + "/.MainActivity"
-TABS = ("首页", "显示", "监测", "记录")
+TABS = ("首页", "显示", "录制", "监测", "记录")
 
 
 class Device:
@@ -98,7 +98,7 @@ def run(device, output, quick):
         print(f"cold_start {index + 1}", flush=True)
 
     tab_points = [device.node(label, tab=True)[0] for label in TABS]
-    for index in range(4 if quick else 200):
+    for index in range(len(TABS) if quick else 200):
         target = (index + 1) % len(TABS)
         device.tap(tab_points[target])
         device.assert_foreground()
@@ -113,11 +113,11 @@ def run(device, output, quick):
         device.assert_foreground()
         if device.node("首页", tab=True)[1].get("selected") != "true":
             raise AssertionError("Home did not remain selected after fast navigation")
-        print("rapid_navigation 16", flush=True)
+        print("rapid_navigation", len(burst) * 4, flush=True)
 
     current = 0
     for index in range(2 if quick else 100):
-        target = 3 - current
+        target = len(TABS) - 1 - current
         device.shell("input", "touchscreen", "draganddrop", *tab_points[current], *tab_points[target], 420)
         device.assert_foreground()
         if device.node(TABS[target], tab=True)[1].get("selected") != "true":
@@ -152,8 +152,8 @@ def run(device, output, quick):
             raise AssertionError("Glass switch did not change state")
         device.tap(point)
         print("glass_switch off/on", flush=True)
-    device.tap(device.find_settings_row("详情说明")[0])
-    device.node("开源项目与贡献者")
+    device.tap(device.find_settings_row("关于MoPulse")[0])
+    device.node("开源致谢")
     device.screenshot(output / "about.png")
     device.shell("input", "keyevent", "KEYCODE_BACK")
     device.shell("input", "keyevent", "KEYCODE_BACK")

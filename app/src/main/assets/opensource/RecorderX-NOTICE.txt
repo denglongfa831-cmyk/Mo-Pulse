@@ -3,3 +3,5 @@ https://github.com/snap24/RecorderX/tree/9219b0725eea09607c89808e829c09127f7f78f
 MoPulse adapts RecordingSession.java for playback audio only, hardware encoder
 negotiation, monotonic timing, MediaStore and service lifecycle integration.
 See RecorderX-LICENSE.txt for the complete license.
+MoPulse 2.1.9 changes encoded sample ownership and reuse, shared recording
+and replay routing, thermal adaptation and cleanup. Copyright 2026 Chinmai H B.

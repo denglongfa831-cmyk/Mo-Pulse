@@ -32,7 +32,7 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 @Composable
 internal fun ScreenPage(close: (() -> Unit)? = null) {
     val context = LocalContext.current
-    val state by videoState.collectAsState()
+    val state by videoState.pageState()
     val prefs = remember { context.getSharedPreferences("screen_video", 0) }
     var options by remember { mutableStateOf(ScreenOptions.read(context)) }
     DisposableEffect(prefs) {
@@ -58,119 +58,109 @@ internal fun ScreenPage(close: (() -> Unit)? = null) {
         }
         projection.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
     }
-    if (state.phase == Phase.Idle) {
-        if (editing) {
-            Panel {
-                Txt("自定义时长", Type.Section)
-                DurationEditor(options.seconds.takeIf { it > 0 }, { editing = false }) {
-                    options.copy(seconds = it).save(context)
-                    editing = false
-                }
-            }
-            return
+    var replay by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(state.phase == Phase.Replay) }
+    if (close == null) {
+        DisplaySegmentedTrack(listOf("普通录屏", "高能回放"), if (replay) 1 else 0, true, directDrag = true) {
+            replay = it == 1
+            editing = false
         }
+    }
+    if (state.phase == Phase.Starting || state.phase == Phase.Saving) {
+        Panel { StatusLine(Glyph.Video, if (state.phase == Phase.Starting) "正在准备…" else "正在保存…") }
+        return
+    }
+    if (state.phase != Phase.Idle) {
         Panel {
-            if (close == null) Txt("普通录屏", Type.Section)
-            Txt("分辨率", Type.Label)
-            DisplaySegmentedTrack(listOf("原画", "2K", "1080P", "720P"), options.resolution - 1, true) {
-                options.copy(resolution = it + 1).save(context)
-            }
-            DisplayDivider()
-            Txt("目标帧率", Type.Label)
-            DisplaySegmentedTrack(listOf("30", "60", "90", "120", "DYN"), ScreenOptions.rates.indexOf(options.fps), true) {
-                options.copy(fps = ScreenOptions.rates[it]).save(context)
-            }
-            DisplayDivider()
-            val limits = listOf(0L, 60L, 300L)
-            val selected = limits.indexOf(options.seconds).let { if (it < 0) 3 else it }
-            Txt(if (selected == 3) "时长 · ${elapsedLabel(options.seconds)}" else "时长", Type.Label)
-            DisplaySegmentedTrack(listOf("不限时", "1分钟", "5分钟", "自定义"), selected, true) {
-                if (it == 3) editing = true else options.copy(seconds = limits[it]).save(context)
-            }
-        }
-        Action("开始录制", Modifier.fillMaxWidth(), prominent = true) {
-            permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
-        }
-    } else {
-        Panel {
-            LabelRow {
-                Txt(when (state.phase) {
-                    Phase.Replay -> "高能回放"
-                    Phase.Starting -> "正在准备"
-                    Phase.Paused -> "已暂停"
-                    Phase.Saving -> "正在保存"
-                    else -> "录制中"
-                }, Type.Section)
-                Txt(state.subtitle, Type.Section)
-            }
-            if (state.phase == Phase.Replay) {
-                Action("开始普通录屏", Modifier.fillMaxWidth(), prominent = true) {
-                    context.controlVideo(START_VIDEO)
-                    close?.invoke()
+            if (state.active) {
+                SectionTitle(if (state.phase == Phase.Paused) "录制已暂停" else "录制中", state.subtitle)
+                AdaptiveColumns {
+                    Action(state.action, Modifier.weight(1f)) {
+                        context.controlVideo(if (state.phase == Phase.Paused) RESUME_VIDEO else PAUSE_VIDEO)
+                    }
+                    Action("停止并保存", Modifier.weight(1f), prominent = true) {
+                        context.controlVideo(SAVE_VIDEO)
+                        close?.invoke()
+                    }
                 }
-            }
-            if (state.replay) {
-                Action("关闭高能回放", Modifier.fillMaxWidth()) {
-                    context.controlVideo(STOP_REPLAY)
-                    close?.invoke()
-                }
-            }
-            if (state.active && !state.replay) {
-                Action("开启高能回放", Modifier.fillMaxWidth()) {
-                    context.startActivity(Intent(context, ReplayConsent::class.java))
-                    close?.invoke()
-                }
-            }
-            if (state.active && state.replay) {
                 Action("取消录制", Modifier.fillMaxWidth()) {
                     context.controlVideo(CANCEL_VIDEO)
                     close?.invoke()
                 }
             }
-            if (state.active) {
-                Action(state.action, Modifier.fillMaxWidth()) {
-                    context.controlVideo(if (state.phase == Phase.Paused) RESUME_VIDEO else PAUSE_VIDEO)
-                }
-                Action("停止录制并保存", Modifier.fillMaxWidth(), prominent = true) {
-                    context.controlVideo(SAVE_VIDEO)
-                    close?.invoke()
+            if (state.replay) {
+                SectionTitle("高能回放", "待命中")
+                AdaptiveColumns {
+                    Action("保存回放", Modifier.weight(1f), prominent = true) { context.controlVideo(SAVE_REPLAY) }
+                    Action("关闭回放", Modifier.weight(1f)) {
+                        context.controlVideo(STOP_REPLAY)
+                        close?.invoke()
+                    }
                 }
             }
         }
     }
-    if (close == null) {
-        ReplaySettings()
-        if (state.phase == Phase.Idle) {
-            Action("开启高能回放", Modifier.fillMaxWidth()) {
-                context.startActivity(Intent(context, ReplayConsent::class.java))
+    val editReplay = if (close == null) replay else state.active
+    if (editReplay && state.replay && close != null) return
+    if (!editReplay && state.active) return
+    if (editing && !editReplay) {
+        Panel {
+            Txt("自定义时长", Type.Section)
+            DurationEditor(options.seconds.takeIf { it > 0 }, { editing = false }) {
+                options.copy(seconds = it).save(context)
+                editing = false
             }
+        }
+        return
+    }
+    if (editReplay && state.replay) Caption("修改将在下次开启回放时生效")
+    androidx.compose.animation.Crossfade(targetState = editReplay, animationSpec = motion(), label = "录制预设") { standby ->
+        RecordingSettings(standby, options, { options.copy(seconds = it).save(context) }, { editing = true })
+    }
+    if (editReplay && !state.replay) {
+        Action("开启高能回放", Modifier.fillMaxWidth(), prominent = true) {
+            context.startActivity(Intent(context, ReplayConsent::class.java))
+            close?.invoke()
+        }
+    } else if (!editReplay) {
+        Action("开始录屏", Modifier.fillMaxWidth(), prominent = true) {
+            if (state.replay) {
+                context.controlVideo(START_VIDEO)
+                close?.invoke()
+            } else permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
         }
     }
 }
 
 @Composable
-private fun ReplaySettings() {
+private fun RecordingSettings(replay: Boolean, movie: ScreenOptions, limit: (Long) -> Unit, edit: () -> Unit) {
     val context = LocalContext.current
-    var options by remember { mutableStateOf(ScreenOptions.read(context, replay = true)) }
+    var standby by remember { mutableStateOf(ScreenOptions.read(context, replay = true)) }
+    val options = if (replay) standby else movie
     fun update(value: ScreenOptions) {
-        options = value
-        value.save(context, replay = true)
+        if (replay) standby = value
+        value.save(context, replay)
     }
     Panel {
-        Txt("高能回放", Type.Section)
         Txt("分辨率", Type.Label)
         DisplaySegmentedTrack(listOf("原画", "2K", "1080P", "720P"), options.resolution - 1, true) {
             update(options.copy(resolution = it + 1))
         }
-        DisplayDivider()
         Txt("目标帧率", Type.Label)
-        DisplaySegmentedTrack(listOf("30", "60", "90", "120", "DYN"), ScreenOptions.rates.indexOf(options.fps), true) {
+        DisplaySegmentedTrack(listOf("30", "60", "90", "120", "动态"), ScreenOptions.rates.indexOf(options.fps), true) {
             update(options.copy(fps = ScreenOptions.rates[it]))
         }
-        DisplayDivider()
-        Txt("回录时长", Type.Label)
-        DisplaySegmentedTrack(listOf("15秒", "30秒", "1分钟", "2分钟"), ScreenOptions.windows.indexOf(options.seconds), true) {
-            update(options.copy(seconds = ScreenOptions.windows[it]))
+        if (replay) {
+            Txt("回放时长", Type.Label)
+            DisplaySegmentedTrack(listOf("15 秒", "30 秒", "1 分钟", "2 分钟"), ScreenOptions.windows.indexOf(options.seconds), true) {
+                update(options.copy(seconds = ScreenOptions.windows[it]))
+            }
+        } else {
+            val limits = listOf(0L, 60L, 300L)
+            val selected = limits.indexOf(options.seconds).let { if (it < 0) 3 else it }
+            Txt(if (selected == 3) "时长 · ${elapsedLabel(options.seconds)}" else "时长", Type.Label)
+            DisplaySegmentedTrack(listOf("不限时", "1 分钟", "5 分钟", "自定义"), selected, true) {
+                if (it == 3) edit() else limit(limits[it])
+            }
         }
     }
 }

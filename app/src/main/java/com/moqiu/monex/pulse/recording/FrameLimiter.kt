@@ -30,9 +30,10 @@ internal class FrameLimiter(width: Int, height: Int, encoder: Surface, handler: 
     }
 
     override fun close() {
+        if (closed) return
         closed = true
-        reader.setOnImageAvailableListener(null, null)
+        runCatching { reader.setOnImageAvailableListener(null, null) }
         runCatching { writer.close() }
-        reader.close()
+        runCatching { reader.close() }
     }
 }

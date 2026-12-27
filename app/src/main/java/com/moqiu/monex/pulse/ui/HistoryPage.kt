@@ -84,17 +84,18 @@ private fun historyRows(history: List<CaptureItem>, filters: HistoryFilters, ter
     // Never allow "select all" to operate on a previous query while filtering.
     val result = remember(history, filters, term) { mutableStateOf<List<CaptureItem>?>(null) }
     LaunchedEffect(result) {
+        if (term.isNotEmpty()) kotlinx.coroutines.delay(130)
         result.value = withContext(Dispatchers.Default) { filterHistory(history, filters, term) }
     }
     return result.value
 }
 
 @Composable
-internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -> Unit, onOpen: (String) -> Unit) {
+internal fun RecordsPage(scroll: androidx.compose.foundation.ScrollState, comparisonSeed: String?, onComparisonSeedConsumed: () -> Unit, onOpen: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val history by CaptureRecorder.history.pageState()
-    var limit by rememberSaveable { mutableIntStateOf(24) }
+    var offset by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var filters by rememberSaveable(stateSaver = historyFilterSaver) { mutableStateOf(HistoryFilters()) }
     var filterMenu by remember { mutableStateOf(false) }
@@ -113,15 +114,15 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
     var previous by remember(history) { mutableStateOf(history) }
     if (rows != null) SideEffect { previous = rows }
     val visible = rows ?: previous
-    val chosen = remember(selected, history) {
-        if (selected.isEmpty()) emptySet() else selected.intersect(history.mapTo(HashSet(), CaptureItem::id))
-    }
+    val ids = remember(history) { history.mapTo(HashSet(), CaptureItem::id) }
+    val chosen = remember(selected, ids) { selected.intersect(ids) }
     fun toggle(id: String) { select(if (id in selected) selected - id else selected + id) }
 
     val activePage = LocalPageActive.current
-    LaunchedEffect(context, activePage) { if (activePage) CaptureRecorder.restore(context) }
+    LaunchedEffect(context, activePage) { if (activePage) CaptureRecorder.loadHistory(context) }
     LaunchedEffect(comparisonSeed, activePage) {
         if (activePage && comparisonSeed != null) {
+            offset = 0
             select(listOf(comparisonSeed))
             selecting = true
             query = ""
@@ -138,15 +139,15 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
             select(emptyList())
         }
     }
-    ReportField(query, "搜索应用、日期或备注", search = true) { query = it.take(140); limit = 24 }
+    ReportField(query, "搜索应用、标题、日期或备注", search = true) { query = it.take(140); offset = 0 }
     if (selecting) {
         DisplayCard {
             LabelRow {
-                ReportTextButton(if (chosen.isEmpty()) "全选" else "取消选择",
+                ReportTextButton(if (chosen.isEmpty()) "全选" else "清空",
                     enabled = chosen.isNotEmpty() || !rows.isNullOrEmpty()) {
                     select(if (chosen.isEmpty()) visible.map(CaptureItem::id) else emptyList())
                 }
-                ReportTextButton("性能对比", enabled = chosen.size in 2..4, emphasized = true) {
+                ReportTextButton("对比", enabled = chosen.size in 2..4, emphasized = true) {
                     compare = ArrayList(history.map(CaptureItem::id).filter { it in chosen })
                 }
                 Box {
@@ -155,7 +156,7 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
                             select(visible.map(CaptureItem::id))
                             actions = false
                         }
-                        ReportRowAction("批量导出", Glyph.Export) {
+                        ReportRowAction("导出", Glyph.Export) {
                             export = history.map(CaptureItem::id).filter { it in chosen }
                             actions = false
                         }
@@ -170,7 +171,7 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
     if (filters != HistoryFilters() || query.isNotEmpty()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Caption("${filters.sort.label} · ${visible.size} / ${history.size} 条", Modifier.weight(1f))
-            ReportTextButton("清除条件") { filters = HistoryFilters(); query = ""; limit = 24 }
+            ReportTextButton("重置") { filters = HistoryFilters(); query = ""; offset = 0 }
         }
     }
     if (rows != null && visible.isEmpty()) {
@@ -181,7 +182,9 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
     val dated = filters.sort == HistorySort.Latest || filters.sort == HistorySort.Oldest
     val zone = ZoneId.systemDefault()
     var priorDay: String? = null
-    for (index in 0 until minOf(limit, visible.size)) {
+    val pageSize = 24
+    val start = minOf(offset, visible.lastIndex.coerceAtLeast(0) / pageSize * pageSize)
+    for (index in start until minOf(start + pageSize, visible.size)) {
         val item = visible[index]
         key(item.id) {
             val timestamp = remember(item.startedAt, zone) { formattedTime(item.startedAt) }
@@ -193,11 +196,19 @@ internal fun RecordsPage(comparisonSeed: String?, onComparisonSeedConsumed: () -
                 hold = { selecting = true; toggle(item.id) })
         }
     }
-    if (limit < visible.size) {
-        ReportTextButton("更多性能记录", Modifier.fillMaxWidth()) { limit += 24 }
+    if (visible.size > pageSize) {
+        fun page(index: Int) {
+            offset = index
+            scope.launch { scroll.scrollTo(0) }
+        }
+        LabelRow {
+            ReportTextButton("上一页", enabled = start > 0 && rows != null) { page(start - pageSize) }
+            Caption("${start / pageSize + 1} / ${visible.lastIndex / pageSize + 1}")
+            ReportTextButton("下一页", enabled = start + pageSize < visible.size && rows != null) { page(start + pageSize) }
+        }
     }
     if (filterMenu) HistoryFilterPage(filters, history, { filterMenu = false }) {
-        filters = it; limit = 24; filterMenu = false
+        filters = it; offset = 0; filterMenu = false
     }
     compare?.let { ids -> ComparePage(ids) { compare = null } }
     export?.let { ExportDataDialog(it) { export = null } }
@@ -261,7 +272,7 @@ private fun HistoryFilterPage(
         if (!draft.isValid) StatusLine(Glyph.Info, "检查日期格式及区间起止", error = true)
         AdaptiveColumns {
             ReportTextButton("重置", Modifier.weight(1f)) { draft = HistoryFilters() }
-            ReportTextButton("应用筛选", Modifier.weight(1f), enabled = draft.isValid, emphasized = true) { save(draft) }
+            ReportTextButton("应用", Modifier.weight(1f), enabled = draft.isValid, emphasized = true) { save(draft) }
         }
     }
 }
@@ -312,7 +323,7 @@ private fun HistoryRow(item: CaptureItem, selecting: Boolean, selected: Boolean,
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Txt("${item.averageFps.number(1) ?: "—"} FPS", Type.Label, color = palette.link)
                 Txt("${watts.number(2) ?: "—"} W", Type.Label)
-                Caption("时长 ${elapsedLabel(item.durationMs / 1000)}")
+                Caption("${elapsedLabel(item.durationMs / 1000)}")
             }
         }
     }
@@ -321,8 +332,11 @@ private fun HistoryRow(item: CaptureItem, selecting: Boolean, selected: Boolean,
 @Composable
 internal fun RecordedAppIcon(packageName: String?, size: Dp = 38.dp) {
     val context = LocalContext.current
-    val icon by produceState<ImageBitmap?>(null, packageName, context) {
-        value = packageName?.let { withContext(Dispatchers.IO) {
+    val live = LocalPageLive.current
+    var icon by remember(packageName, context) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(packageName, context, live) {
+        if (!live || icon != null) return@LaunchedEffect
+        icon = packageName?.let { withContext(Dispatchers.IO) {
             runCatching { context.packageManager.getApplicationIcon(it).toBitmap(72, 72).asImageBitmap() }.getOrNull()
         } }
     }

@@ -69,6 +69,10 @@ internal fun QuickPanel(
     }.collectAsState(remember { CaptureRecorder.state.value })
     val windows by MonitorRuntime.windows.collectAsState()
     val showing = windows.mounted.isNotEmpty()
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val wide = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE &&
+        configuration.screenWidthDp >= 600
+    var expanded by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var limit by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(capture.session) {
@@ -77,10 +81,10 @@ internal fun QuickPanel(
             limit = capture.limitSeconds
         }
     }
-    PulseTheme(dark, optical, windowContent = true, reduceGlassOnScroll = prefs.reduceGlassOnScroll) {
+    PulseTheme(dark, optical, windowContent = true, glassDiffusion = prefs.glassDiffusion, reduceGlassOnScroll = prefs.reduceGlassOnScroll) {
         val source = rememberLayerBackdrop()
         // Size the sampled scene from the controls. A fillMaxSize host here would intercept the game.
-        Box(Modifier.widthIn(max = 360.dp).fillMaxWidth(.92f).graphicsLayer {
+        Box(Modifier.widthIn(max = if (wide && !editing) 680.dp else 366.dp).fillMaxWidth(.92f).graphicsLayer {
             alpha = transition.value.coerceIn(0f, 1f)
             scaleX = .94f + transition.value * .06f
             scaleY = scaleX
@@ -94,68 +98,127 @@ internal fun QuickPanel(
                     GlassSurface(Modifier.fillMaxWidth(), shape = LargeShape, sampleBackdrop = optical) {
                         Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val video by remember {
+                                videoState.map { it.copy(seconds = 0) }.distinctUntilChanged()
+                            }.collectAsState(remember { videoState.value.copy(seconds = 0) })
+                            var more by remember(video) { mutableStateOf(false) }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                Icon(Glyph.Pulse, Modifier.size(23.dp), palette.accent)
-                                Txt(if (editing) "自定义时长" else "MoPulse", Type.Section, Modifier.weight(1f))
-                                GlassSurface(Modifier.size(34.dp).semantics { contentDescription = "关闭" },
-                                    shape = Pill, onClick = dismiss) { Icon(Glyph.Close, Modifier.size(17.dp)) }
-                            }
-                            val video by videoState.collectAsState()
-                            if (video.phase == Phase.Replay) {
-                                QuickKey("开始普通录屏", Modifier.fillMaxWidth()) {
-                                    view.context.controlVideo(START_VIDEO)
-                                    dismiss()
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BrandMark(30.dp)
+                                Txt("MoPulse", Type.Section, Modifier.weight(1f))
+                                if (!editing && (video.active || video.replay)) {
+                                    QuickIcon(Glyph.More, "更多录制操作") { more = !more }
                                 }
+                                QuickIcon(Glyph.Close, "关闭", dismiss)
                             }
-                            if (video.active && !video.replay) {
-                                QuickKey("开启高能回放", Modifier.fillMaxWidth()) {
-                                    view.context.startActivity(android.content.Intent(view.context, ReplayConsent::class.java)
-                                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-                                    dismiss()
-                                }
-                            }
-                            if (video.active && video.replay) {
-                                QuickKey("取消录制", Modifier.fillMaxWidth()) {
-                                    view.context.controlVideo(CANCEL_VIDEO)
-                                    dismiss()
-                                }
-                            }
-                            if (video.replay) {
-                                QuickKey("关闭高能回放", Modifier.fillMaxWidth(), active = true) {
-                                    view.context.controlVideo(STOP_REPLAY)
-                                    dismiss()
-                                }
-                            }
-                            if (video.active) {
-                                QuickKey("停止录制并保存", Modifier.fillMaxWidth(), active = true) {
-                                    view.context.controlVideo(SAVE_VIDEO)
-                                    dismiss()
-                                }
-                            }
-                            if (!allowed && visible) Caption(if (root.checking) "验证中" else "请验证 Root 或 ADB")
                             if (editing) {
-                                DurationEditor(limit, { editing = false }) { limit = it; editing = false }
+                                Txt("记录时长", Type.Label)
+                                DurationEditor(limit, { editing = false }) { limit = it; editing = false; expanded = false }
                             } else {
-                                RateChoices(session, allowed)
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                    Icon(Glyph.Record, Modifier.size(19.dp), palette.accent)
-                                    Txt("性能记录", Type.Label, Modifier.weight(1f))
-                                    if (capture.active) RecordClock(capture.limitSeconds)
-                                    QuickKey(if (capture.active) "停止" else "开始", active = !capture.active,
-                                        enabled = allowed || capture.active) { record(limit, capture.session) }
+                                val media: @Composable () -> Unit = {
+                                    VideoKeys(video, more, dismiss)
+                                    RateChoices(session, allowed)
                                 }
-                                if (!capture.active) {
-                                    DurationChoices(limit, { limit = it }, { editing = true })
-                                    capture.message?.let { Caption(it) }
+                                val metrics: @Composable () -> Unit = {
+                                    MonitorToggle(showing, allowed)
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                        Icon(Glyph.Record, Modifier.size(19.dp), palette.accent)
+                                        Txt("性能记录", Type.Label, Modifier.weight(1f))
+                                        if (capture.active) RecordClock(capture.limitSeconds)
+                                        QuickKey(if (capture.active) "停止" else "开始", active = !capture.active,
+                                            enabled = allowed || capture.active) { record(limit, capture.session) }
+                                    }
+                                    if (!capture.active) {
+                                        QuickKey(limit?.let { "时长 · " + elapsedLabel(it) } ?: "时长 · 不限时",
+                                            Modifier.fillMaxWidth(), glyph = if (expanded) Glyph.Close else Glyph.Edit) {
+                                            expanded = !expanded
+                                        }
+                                        if (expanded) DurationChoices(limit, { limit = it; expanded = false }, { editing = true })
+                                        capture.message?.let { Caption(it) }
+                                    }
+                                    if (!allowed && visible) Caption(if (root.checking) "验证中" else "请验证 Root 或 ADB")
                                 }
-                                MonitorToggle(showing, allowed)
+                                if (wide) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { media() }
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { metrics() }
+                                } else {
+                                    media()
+                                    metrics()
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun QuickIcon(glyph: Glyph, label: String, click: () -> Unit) {
+    GlassSurface(Modifier.size(40.dp).semantics { contentDescription = label }, shape = Pill, onClick = click) {
+        Icon(glyph, Modifier.size(18.dp))
+    }
+}
+
+internal enum class VideoKey(val label: String, val glyph: Glyph, val command: String) {
+    Record("开始录屏", Glyph.Video, START_VIDEO),
+    Replay("高能回放", Glyph.Reset, START_REPLAY),
+    Pause("暂停录制", Glyph.Pause, PAUSE_VIDEO),
+    Resume("继续录制", Glyph.Play, RESUME_VIDEO),
+    Finish("停止并保存", Glyph.Stop, SAVE_VIDEO),
+    Cancel("取消录制", Glyph.Trash, CANCEL_VIDEO),
+    Save("保存回放", Glyph.Export, SAVE_REPLAY),
+    Close("关闭回放", Glyph.Close, STOP_REPLAY)
+}
+
+internal fun VideoState.controls(more: Boolean) = buildList {
+    if (phase == Phase.Idle) {
+        add(VideoKey.Record)
+        add(VideoKey.Replay)
+    }
+    if (active) {
+        add(if (phase == Phase.Paused) VideoKey.Resume else VideoKey.Pause)
+        add(VideoKey.Finish)
+    }
+    if (replay) {
+        add(VideoKey.Save)
+        add(VideoKey.Close)
+    }
+    if (more && (active || replay)) {
+        if (!active) add(VideoKey.Record)
+        if (!replay) add(VideoKey.Replay)
+        if (active) add(VideoKey.Cancel)
+    }
+}
+
+@Composable
+private fun VideoKeys(video: VideoState, more: Boolean, dismiss: () -> Unit) {
+    val context = LocalContext.current
+    val rows = remember(video, more) { video.controls(more).chunked(2) }
+    if (rows.isEmpty()) Caption(if (video.phase == Phase.Saving) "正在保存…" else "正在准备…")
+    rows.forEach { keys ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            keys.forEach { key ->
+                QuickKey(key.label, Modifier.weight(1f), glyph = key.glyph,
+                    active = key == VideoKey.Save || key == VideoKey.Finish || key == VideoKey.Record) {
+                    runCatching {
+                        val host = when {
+                            key == VideoKey.Record && video.phase == Phase.Idle -> ScreenDialog::class.java
+                            key == VideoKey.Replay -> ReplayConsent::class.java
+                            else -> null
+                        }
+                        if (host != null) context.startActivity(android.content.Intent(context, host)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                        else context.controlVideo(key.command)
+                    }.onFailure {
+                        android.widget.Toast.makeText(context, "系统拒绝操作，请从录制页重试", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    dismiss()
+                }
+            }
+            if (keys.size == 1) Spacer(Modifier.weight(1f))
         }
     }
 }
@@ -198,13 +261,17 @@ internal fun PulseScene(modifier: Modifier, recording: Boolean, showing: Boolean
 @Composable
 private fun QuickKey(
     label: String, modifier: Modifier = Modifier, active: Boolean = false, enabled: Boolean = true,
-    click: () -> Unit,
+    glyph: Glyph? = null, click: () -> Unit,
 ) {
-    GlassSurface(modifier.heightIn(min = 35.dp), shape = Pill, enabled = enabled || active,
+    GlassSurface(modifier.heightIn(min = if (glyph == null) 36.dp else 42.dp), shape = Pill, enabled = enabled || active,
         emphasis = if (active) GlassEmphasis.Prominent else GlassEmphasis.Regular,
         onClick = if (enabled) click else null) {
-        Txt(label, Type.Detail, Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            if (active) Color.White else if (enabled) palette.ink else palette.muted, maxLines = 1)
+        val tint = if (active) Color.White else if (enabled) palette.ink else palette.muted
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
+            glyph?.let { Icon(it, Modifier.size(16.dp), tint) }
+            Txt(label, Type.Detail, color = tint, maxLines = 2)
+        }
     }
 }
 

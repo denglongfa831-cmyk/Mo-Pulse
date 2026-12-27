@@ -65,7 +65,7 @@ internal class ReplayRing(
         }
     }
 
-    data class Frame(val block: Block, val offset: Long, val size: Int, val pts: Long,
+    class Frame(val block: Block, val offset: Long, val size: Int, val pts: Long,
                      val video: Boolean, val key: Boolean) {
         fun read(buffer: ByteBuffer) {
             buffer.clear()
@@ -75,10 +75,42 @@ internal class ReplayRing(
         }
     }
 
-    class Clip(val frames: List<Frame>, val origin: Long) : Closeable {
-        private val blocks = frames.mapTo(mutableSetOf()) { it.block }
-        init { blocks.forEach { it.retain() } }
-        override fun close() = blocks.forEach { it.release() }
+    class Clip(val frames: List<Frame>, val origin: Long, val sizeBytes: Long,
+               val largest: Int, val hasAudio: Boolean) : Closeable {
+        private val blocks = LinkedHashSet<Block>()
+        init {
+            for (frame in frames) if (blocks.add(frame.block)) frame.block.retain()
+        }
+        // Read only contiguous, selected packets. Never bridge a discarded focus interval.
+        inline fun readSamples(buffer: ByteBuffer, consume: (Frame, Int) -> Unit) {
+            require(buffer.capacity() >= largest)
+            var i = 0
+            while (i < frames.size) {
+                val first = frames[i]
+                var end = i + 1
+                var bytes = first.size
+                while (end < frames.size) {
+                    val next = frames[end]
+                    if (next.block !== first.block || next.offset != first.offset + bytes ||
+                        next.size > buffer.capacity() - bytes) break
+                    bytes += next.size
+                    end++
+                }
+                buffer.clear()
+                buffer.limit(bytes)
+                first.block.read(buffer, first.offset)
+                buffer.flip()
+                while (i < end) {
+                    val frame = frames[i++]
+                    consume(frame, (frame.offset - first.offset).toInt())
+                }
+            }
+        }
+
+        @Synchronized override fun close() {
+            blocks.forEach { it.release() }
+            blocks.clear()
+        }
     }
 
     private fun evict() {
@@ -121,11 +153,41 @@ internal class ReplayRing(
     }
 
     @Synchronized fun snapshot(): Clip? {
-        val confirmed = if (unconfirmed == 0) frames else frames.dropLast(unconfirmed)
-        val end = confirmed.lastOrNull { it.video }?.pts ?: return null
-        val start = confirmed.firstOrNull { it.video && it.key && it.pts >= latestUs - windowUs }?.pts ?: return null
-        if (end <= start) return null
-        return Clip(confirmed.filter { it.pts in start..end }.sortedBy { it.pts }, start)
+        val count = frames.size - unconfirmed
+        var last = count - 1
+        while (last >= 0 && !frames[last].video) last--
+        if (last < 0) return null
+        val end = frames[last].pts
+        var v = 0
+        while (v < last) {
+            val f = frames[v]
+            if (f.video && f.key && f.pts >= latestUs - windowUs) break
+            v++
+        }
+        if (v == last || frames[v].pts >= end) return null
+        val start = frames[v].pts
+
+        // Two monotonic tracks. Audio may precede the first video packet in file order.
+        val ordered = ArrayList<Frame>(count)
+        var a = 0
+        var sizeBytes = 0L
+        var largest = 0
+        var hasAudio = false
+        while (true) {
+            while (a < count && (frames[a].video || frames[a].pts < start)) a++
+            while (v <= last && !frames[v].video) v++
+            val audio = a < count && frames[a].pts <= end
+            val next = when {
+                v <= last && (!audio || frames[v].pts <= frames[a].pts) -> frames[v++]
+                audio -> frames[a++]
+                else -> break
+            }
+            ordered.add(next)
+            hasAudio = hasAudio || !next.video
+            sizeBytes += next.size
+            largest = maxOf(largest, next.size)
+        }
+        return Clip(ordered, start, sizeBytes, largest, hasAudio)
     }
 
     @Synchronized override fun close() {

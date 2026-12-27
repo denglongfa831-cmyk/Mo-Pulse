@@ -97,11 +97,11 @@ internal fun SettingsPage(
         )
     }
     SettingsGroup("监测与快捷操作") {
-        PreferenceRow(Glyph.Layers, "悬浮监视窗设置", separator = false, onClick = onOverlay)
+        PreferenceRow(Glyph.Layers, "悬浮监视窗", separator = false, onClick = onOverlay)
         PreferenceRow(Glyph.Switch, "系统快捷磁贴", onClick = { tiles = true })
     }
     DisplayCard {
-        PreferenceRow(Glyph.Info, "关于 MoPulse", separator = false, onClick = onAbout)
+        PreferenceRow(Glyph.Info, "关于MoPulse", separator = false, onClick = onAbout)
     }
     if (tiles) DisplayModal("系统快捷磁贴", sheet = true, onDismiss = { tiles = false; tileResult = null }) { _ ->
         StatusLine(Glyph.Switch, "添加至控制中心")
@@ -199,47 +199,58 @@ internal fun ModeOptions(selected: WorkMode, onSelect: (WorkMode) -> Unit) {
 @Composable
 internal fun AboutPage(onLicense: (String) -> Unit) {
     val context = LocalContext.current
-    val projects = remember(context) { OpenSource.projects(context) }
+    val projects by produceState<List<com.moqiu.monex.pulse.legal.OpenSourceProject>>(emptyList(), context) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { OpenSource.projects(context) }
+    }
     Panel {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            BrandMark()
-            Column(Modifier.weight(1f)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            BrandMark(56.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Txt("MoPulse", Type.Title)
-                Caption("MoQiu · ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                Caption("${BuildConfig.VERSION_NAME} · MoQiu")
             }
         }
     }
-    SectionTitle("开源项目与贡献者", "${projects.size} 项")
+    SectionTitle("开源致谢")
+    Caption("感谢每一位开源项目的开发者与贡献者，正是你们的分享让 MoPulse 得以诞生。")
     var opened by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    projects.forEach { project ->
-        var failed by remember(project.name) { mutableStateOf(false) }
-        val expanded = project.name == opened
+    val groups = remember(projects) { projects.chunked(6) }
+    groups.forEach { group ->
         DisplayCard {
-            DisplayGroupRow(project.name, Glyph.Code, expanded = expanded) {
-                opened = if (expanded) null else project.name
-            }
-            if (expanded) Column(Modifier.padding(Rhythm.inset), verticalArrangement = Arrangement.spacedBy(Rhythm.gap)) {
-                Caption(project.authors)
-                Caption(project.url)
-                InfoRow("版本", project.version)
-                InfoRow("许可证", project.license)
-                Caption(project.usage)
-                Caption("原始版权声明随许可证和 NOTICE 一同提供。")
-                Action("打开项目源代码", Modifier.fillMaxWidth()) { failed = !openProject(context, project.url) }
-                project.licenseFiles.forEach { file ->
-                    Action(if (file.contains("NOTICE", true)) "查看版权声明与 NOTICE" else "查看完整许可证", Modifier.fillMaxWidth()) {
-                        onLicense(file)
+            group.forEachIndexed { index, project ->
+                if (index > 0) DisplayDivider(Modifier.padding(start = 48.dp, end = Rhythm.inset))
+                val expanded = project.name == opened
+                DisplayGroupRow(project.name, Glyph.Code, expanded = expanded, highlight = expanded) {
+                    opened = if (expanded) null else project.name
+                }
+                if (expanded) Column(Modifier.padding(horizontal = Rhythm.inset).padding(bottom = Rhythm.inset),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    var failed by remember(project.name) { mutableStateOf(false) }
+                    Caption(if (project.copyright == "© " + project.authors) project.copyright else project.authors)
+                    Txt(project.usage, Type.Body)
+                    InfoRow("版本", project.version)
+                    InfoRow("许可证", project.license)
+                    if (project.copyright != "© " + project.authors) Caption(project.copyright)
+                    PreferenceRow(Glyph.External, "GitHub", separator = false) {
+                        failed = !openProject(context, project.url)
+                    }
+                    if (failed) Caption("无法打开链接 · ${project.url}")
+                    AdaptiveColumns {
+                        project.licenseFiles.forEach { file ->
+                            Action(if (file.contains("NOTICE", true)) "版权声明" else "许可证全文",
+                                Modifier.weight(1f)) { onLicense(file) }
+                        }
+                    }
+                    if (project.coordinates.size > 1) {
+                        var modules by remember(project.name) { mutableStateOf(false) }
+                        DisplayGroupRow("组件版本", Glyph.Layers, expanded = modules) { modules = !modules }
+                        if (modules) SelectionContainer { Caption(project.coordinates.joinToString("\n")) }
                     }
                 }
-                if (project.coordinates.size > 1) Caption(project.coordinates.joinToString("\n"))
-                if (failed) Caption("设备没有可打开此链接的浏览器。")
             }
         }
     }
-    Panel {
-        Txt("致谢", Type.Section)
-        Caption("感谢所有开源项目的开发者与贡献者。MoPulse 的开发离不开开源社区的技术支持与无私贡献，谨向每一位贡献者致以诚挚的谢意。")
-    }
+    Action("完整版权与修改声明", Modifier.fillMaxWidth()) { onLicense("NOTICE.txt") }
 }
 
 private fun openProject(context: Context, url: String): Boolean = runCatching {
@@ -249,17 +260,16 @@ private fun openProject(context: Context, url: String): Boolean = runCatching {
 @Composable
 internal fun LicensePage(file: String) {
     val context = LocalContext.current
-    val license = remember(file, context) { OpenSource.read(context, file) }
+    val license by produceState("", file, context) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { OpenSource.read(context, file) }
+    }
     StatusLine(Glyph.Code, file)
     SelectionContainer { Txt(license, Type.Detail, Modifier.padding(horizontal = 4.dp)) }
 }
 
 @Composable
-internal fun BrandMark() {
-    Box(
-        Modifier.size(44.dp).clip(ControlShape).background(palette.hero),
-        contentAlignment = Alignment.Center,
-    ) { Icon(Glyph.Pulse, Modifier.size(27.dp), palette.blueTint) }
+internal fun BrandMark(size: androidx.compose.ui.unit.Dp = 44.dp) {
+    androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.ic_launcher), null, Modifier.size(size))
 }
 
 // 液态玻璃透明度（扩散）调节页：直接套用 Glasmio 官方 Demo 的做法——

@@ -31,7 +31,8 @@ internal fun Dashboard(
     val professional = permission.verified(mode)
     val model = listOf(identity.brand, identity.model).filter(String::isNotBlank).distinct()
         .joinToString(" ").ifBlank { "设备型号不可用" }
-    val system = "Android ${identity.version.ifBlank { "不可用" }} · API ${identity.api}"
+    val system = "Android ${identity.version.ifBlank { "不可用" }}"
+    var details by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     onRecovery?.let { Action("显示保护需要检查", Modifier.fillMaxWidth(), onClick = it) }
     DisplayCard {
         Row(Modifier.fillMaxWidth().clickable(onClick = onPermission).padding(Rhythm.inset),
@@ -39,7 +40,7 @@ internal fun Dashboard(
             IconTile(Glyph.Device)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Txt(model, Type.Section)
-                Caption("$system · ${identity.abi.ifBlank { "架构不可用" }}")
+                Caption(system)
                 Txt(when {
                     mode == WorkMode.Normal -> "普通模式 · 只读"
                     mode == WorkMode.Adb -> permission.adbMessage
@@ -51,18 +52,20 @@ internal fun Dashboard(
             }
             Icon(Glyph.Arrow, Modifier.size(16.dp), palette.muted)
         }
-        DisplayDivider(Modifier.padding(horizontal = Rhythm.inset))
+        DisplayGroupRow("设备详情", Glyph.Info, expanded = details) { details = !details }
+        if (details) Column(Modifier.padding(horizontal = Rhythm.inset), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            InfoRow("API 等级", identity.api.toString())
+            InfoRow("ABI", identity.abi.ifBlank { "架构不可用" })
+        }
         Column(Modifier.fillMaxWidth().clickable { navigate(Tab.Display) }.padding(Rhythm.inset),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             DisplayReadings(display)
-            DisplayDivider()
             BatteryReadings(battery)
         }
     }
     if (professional) {
         DisplayCard {
             LiveInstruments { navigate(Tab.Monitor) }
-            DisplayDivider(Modifier.padding(horizontal = Rhythm.inset))
             ShortcutGrid(listOf(
                 Shortcut(Glyph.Layers, "悬浮监视窗", windows),
                 Shortcut(Glyph.Record, "性能记录") { navigate(Tab.Records) },
@@ -156,7 +159,7 @@ internal fun InstrumentHeader(glyph: Glyph, label: String, action: Boolean = tru
 internal fun InstrumentValue(value: String?, unit: String, scale: Int, accent: Boolean = false) {
     Row(Modifier.widthIn(max = (scale * 4.8f * androidx.compose.ui.platform.LocalDensity.current.fontScale).dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
-        BasicText(value ?: "—", modifier = Modifier.weight(1f, fill = false), style = TextStyle(
+        BasicText(value ?: "—", modifier = Modifier.weight(1f, fill = false).alignByBaseline(), style = TextStyle(
             color = when {
                 value == null -> palette.muted
                 accent -> palette.link
@@ -165,7 +168,7 @@ internal fun InstrumentValue(value: String?, unit: String, scale: Int, accent: B
             fontSize = scale.sp, lineHeight = (scale + 4).sp, fontFeatureSettings = "tnum",
             fontWeight = FontWeight.Medium, letterSpacing = (-.7).sp,
         ), maxLines = 1, autoSize = TextAutoSize.StepBased(13.sp, scale.sp, 1.sp))
-        Caption(unit, Modifier.padding(bottom = (scale / 9).dp))
+        Caption(unit, Modifier.alignByBaseline())
     }
 }
 
