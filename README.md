@@ -4,7 +4,11 @@
 
 新增普通录屏与高能回放。通知快捷控制可同时操作两种模式，横屏时左右分栏。首页、显示设置、实时读数和历史列表同步调整。[查看更新日志](RELEASE-NOTES.md)
 
-**[下载 MoPulse 2.1.8（ARM64，约 9 MB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.1.8.apk)**
+**[下载 MoPulse 2.1.9（ARM64，7.70 MiB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/releases/download/v2.1.9/MoPulse-2.1.9.apk)** · [仓库备用下载](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.1.9.apk) · [验证报告](docs/RELEASE-2.1.9.md)
+
+版本代码 223 · APK SHA-256 `75950f29ecaddb2b441f4c41b33f303d6eed0fcafac9a306b7ca9fbe186b39d0`
+
+2.1.8 和 2.1.9 系列测试版使用同一正式签名，可直接尝试覆盖安装。请保留应用数据。
 
 > **升级提示**：2.1.8 更换了签名，无法覆盖安装 2.1.7 或更早版本。请先导出需要留存的记录，再卸载旧版并安装新版。卸载会清除本地记录和设置，导出文件无法导回。
 
