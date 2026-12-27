@@ -1,14 +1,14 @@
 # MoPulse
 
-## MoPulse 2.1.9
+## MoPulse 2.2.0
 
-新增普通录屏与高能回放。通知快捷控制可同时操作两种模式，横屏时左右分栏。首页、显示设置、实时读数和历史列表同步调整。[查看更新日志](RELEASE-NOTES.md)
+切换应用后按真实帧间隔提前显示 FPS，统一实时与历史卡顿口径，同步电池采样，并复用监测与录制缓冲。[查看更新日志](RELEASE-NOTES.md)
 
-**[下载 MoPulse 2.1.9（ARM64，7.70 MiB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/releases/download/v2.1.9/MoPulse-2.1.9.apk)** · [仓库备用下载](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.1.9.apk) · [验证报告](docs/RELEASE-2.1.9.md)
+**[下载 MoPulse 2.2.0（ARM64，7.70 MiB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/releases/download/v2.2.0/MoPulse-2.2.0.apk)** · [仓库备用下载](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.2.0.apk) · [验证报告](docs/RELEASE-2.2.0.md)
 
-版本代码 223 · APK SHA-256 `75950f29ecaddb2b441f4c41b33f303d6eed0fcafac9a306b7ca9fbe186b39d0`
+版本代码 224 · APK SHA-256 `24d8eb111cb2f1efa7e64e5f30af25297302bff61ae545e19ed93bd75e722e28`
 
-2.1.8 和 2.1.9 系列测试版使用同一正式签名，可直接尝试覆盖安装。请保留应用数据。
+沿用 2.1.9 的包名和正式签名。请直接覆盖安装，保留设置和历史记录。
 
 > **升级提示**：2.1.8 更换了签名，无法覆盖安装 2.1.7 或更早版本。请先导出需要留存的记录，再卸载旧版并安装新版。卸载会清除本地记录和设置，导出文件无法导回。
 
@@ -36,7 +36,7 @@ MoQiu 开发的 Android 显示管理与专业性能监测工具，原名 MONEX P
 | 通知快捷控制 | 双列录制控制、刷新率、悬浮监视窗、性能记录与自定义时长 |
 | 系统控制中心 | 性能记录、悬浮监视窗两个磁贴 |
 
-普通模式可查看基础设备信息。Root 模式在 Shell 实测 UID 0 和系统权限均通过后启用专业功能。ADB 模式校验 Shell UID 2000 后按系统能力开放功能。功耗为电池侧整机读数，刷新率与应用 FPS 各自独立。
+普通模式可查看基础设备信息。Root 模式在 Shell 实测 UID 0 和系统权限均通过后启用专业功能。ADB 模式校验 Shell UID 2000 后按系统能力开放功能。放电时显示电池侧功耗，充电时显示电池充电功率，刷新率与应用 FPS 各自独立。
 
 ## 录制与回放
 
