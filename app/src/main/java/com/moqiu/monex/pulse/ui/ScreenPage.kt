@@ -233,10 +233,10 @@ private fun Budget(options: ScreenOptions, replay: Boolean) {
     val config = LocalConfiguration.current
     val spec = options.target
     val settings = remember(config.orientation, config.densityDpi, spec.resolution, spec.fps) {
-        context.encoderSettings(options)
+        context.estimateVideo(options)
     }
-    val bps = if (spec.mbps == 0) settings.estimatedBps() else spec.mbps * 1_000_000
-    val mb = (VideoBudget.estimate(bps, if (replay) options.seconds else 60, settings.audioSource != 0) + 500_000) / 1_000_000
+    val bps = if (spec.mbps == 0) settings.bps else spec.mbps * 1_000_000
+    val mb = (VideoBudget.estimate(bps, if (replay) options.seconds else 60, settings.audio) + 500_000) / 1_000_000
     val rate = if (spec.mbps == 0) "自动约 ${bps / 1_000_000}" else "${spec.mbps}"
     val space = if (replay) "预计缓存约 $mb MB" else "约 $mb MB/分钟"
     Caption("$rate Mbps · $space")

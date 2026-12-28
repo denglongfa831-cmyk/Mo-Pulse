@@ -6,19 +6,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjectionManager
 import android.os.*
 import android.provider.Settings
-import android.view.Display
-import android.view.WindowManager
 import android.widget.Toast
 import com.moqiu.monex.pulse.R
 import com.moqiu.monex.pulse.monitor.*
 import com.moqiu.monex.pulse.permissions.MONITOR_CHANNEL
 import com.moqiu.monex.pulse.ui.ScreenDialog
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlin.math.roundToInt
 
 internal enum class Phase { Idle, Starting, Recording, Paused, Saving, Replay }
 internal data class VideoState(val phase: Phase = Phase.Idle, val seconds: Long = 0, val replay: Boolean = phase == Phase.Replay) {
@@ -134,6 +130,7 @@ class ScreenService : Service() {
                     battery = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
                     adjust()
                 } else {
+                    watch?.screenChanged()
                     lastFocus = SystemClock.elapsedRealtimeNanos()
                     pauseGame()
                     expireIfNeeded()
@@ -204,11 +201,15 @@ class ScreenService : Service() {
         val intent = Intent(this, com.moqiu.monex.pulse.ui.ReplayConsent::class.java)
             .putExtra(AUTO_GAME, pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         main.post {
-            if (ReplaySettings.pending != pkg || !unlocked || videoState.value.phase != Phase.Idle) return@post
+            if (ReplaySettings.pending != pkg) return@post
+            if (!unlocked || videoState.value.phase != Phase.Idle) {
+                queue.post { if (ReplaySettings.pending == pkg) clearPrompt() }
+                return@post
+            }
             // Background launches may be silently ignored. The notification opens the activity directly.
             if (launch) runCatching { startActivity(intent) }
             main.postDelayed({
-                if (ReplaySettings.pending == pkg && videoState.value.phase == Phase.Idle) {
+                if (ReplaySettings.pending == pkg && unlocked && videoState.value.phase == Phase.Idle) {
                     val tap = PendingIntent.getActivity(this, REQUEST_ID, intent,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                     runCatching {
@@ -355,7 +356,8 @@ class ScreenService : Service() {
         if (intent == null || intent.action == SYNC_GAMES) {
             try {
                 syncGames(startId)
-            } catch (_: RuntimeException) {
+            } catch (error: RuntimeException) {
+                android.util.Log.w("MoPulse", "Game recognition unavailable", error)
                 if (!begun) stopSelf(startId)
                 return START_NOT_STICKY
             }

@@ -109,6 +109,9 @@ internal class GameWatch(private val app: Context, private val report: (String?,
         return session
     }
 
+    private val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    fun screenChanged() { wake.trySend(Unit) }
+
     fun start() {
         ReplayFocus.observer = observe
         scope.launch {
@@ -153,7 +156,9 @@ internal class GameWatch(private val app: Context, private val report: (String?,
                         }.getOrNull() ?: runCatching { usage(at) }.getOrNull()
                         emitFocus(target, at)
                     }
-                    delay(if (!power.isInteractive || guard.isKeyguardLocked) 3000 else if (videoState.value.replay) 950 else 1500)
+                    if (!power.isInteractive || guard.isKeyguardLocked) {
+                        withTimeoutOrNull(60_000) { wake.receive() }
+                    } else delay(if (videoState.value.replay) 950 else 1500)
                 }
             } finally { channel?.close() }
         }

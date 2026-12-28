@@ -43,17 +43,25 @@ internal data class ScreenOptions(val resolution: Int = 3, val fps: Int = 60, va
 }
 
 internal fun Context.encoderSettings(input: ScreenOptions): EncoderSettings {
-        val options = input.target
-        val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-        val bounds = createDisplayContext(display)
-            .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION, null)
-            .getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
-        val max = display.supportedModes.maxOf { it.refreshRate }.roundToInt().coerceAtLeast(1)
-        val target = if (options.fps == 0) max else minOf(options.fps, max)
-        return EncoderSettings(bounds.width(), bounds.height(), options.resolution, target,
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED, options.mbps * 1_000_000)
-    }
+    val options = input.target
+    val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+    val bounds = createDisplayContext(display)
+        .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION, null)
+        .getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+    val max = display.supportedModes.maxOf { it.refreshRate }.roundToInt().coerceAtLeast(1)
+    val target = if (options.fps == 0) max else minOf(options.fps, max)
+    return EncoderSettings(bounds.width(), bounds.height(), options.resolution, target,
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED, options.mbps * 1_000_000)
+}
 
+
+internal data class VideoEstimate(val bps: Int, val audio: Boolean)
+
+internal fun Context.estimateVideo(input: ScreenOptions): VideoEstimate {
+    val encoder = encoderSettings(input.copy(preset = Quality.Custom, resolution = input.target.resolution,
+        fps = input.target.fps, auto = true))
+    return VideoEstimate(encoder.estimatedBps(), encoder.audioSource != 0)
+}
 
 internal object VideoBudget {
     const val margin = 64L shl 20

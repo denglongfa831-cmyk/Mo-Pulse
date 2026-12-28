@@ -34,7 +34,7 @@ internal class ReplayOutput(context: Context, val seconds: Long) : Closeable {
     fun configure(bps: Int, gop: Int) {
         ring.close()
         ring = ReplayRing(app.cacheDir, seconds, VideoBudget.capacity(bps, seconds, gop),
-            requireFocus = true, reserveExport = true)
+            requireFocus = true, reserveExport = true) { app.cacheDir.usableSpace - reserved.get() }
     }
 
     fun changeFormat() {
