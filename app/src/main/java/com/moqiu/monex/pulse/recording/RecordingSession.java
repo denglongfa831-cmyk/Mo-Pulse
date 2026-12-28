@@ -262,6 +262,7 @@ public class RecordingSession {
                 if (replay == null) startMovie();
 
                 setupVideoEncoder();
+                if (replay != null) replay.configure(activeBitrate, 1);
                 reportNegotiatedVideoConfig(settings.getVideoMimeType());
 
                 if (settings.getAudioSource() != 0) {
@@ -703,10 +704,10 @@ public class RecordingSession {
 
     // Report actual negotiated encoder parameters so fallbacks are never silent
     private void reportNegotiatedVideoConfig(String requestedMime) {
-        if (!activeMime.equals(requestedMime) || activeFps != requestedFps
+        if (activeBitrate != requestedBitrate || !activeMime.equals(requestedMime) || activeFps != requestedFps
                 || activeWidth != requestedWidth || activeHeight != requestedHeight) {
             String message = "编码已调整为 " + codecLabel(activeMime) + " · " + activeWidth
-                    + "×" + activeHeight + " · 上限 " + activeFps + " FPS";
+                    + "×" + activeHeight + " · 上限 " + activeFps + " FPS · 目标 " + (activeBitrate / 1_000_000f) + " Mbps";
             mainHandler.post(() -> android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show());
         }
     }
@@ -763,8 +764,8 @@ public class RecordingSession {
         int requestedUserFps = settings.getFpsValue();
         int targetFps = requestedUserFps;
 
-        boolean dynamicBitrate = true;
-        int userBitrate = -1;
+        boolean dynamicBitrate = settings.targetBps == 0;
+        int userBitrate = settings.targetBps;
         int originalBitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR;
 
         this.requestedWidth = originalWidth;
@@ -1547,6 +1548,7 @@ public class RecordingSession {
     public void setReplay(ReplayOutput output) {
         synchronized (muxerIoLock) {
             if (replay != null) replay.close();
+            if (output != null) output.configure(activeBitrate, 2);
             replay = output;
             replayClock = new TrackClock();
         }
@@ -1577,7 +1579,7 @@ public class RecordingSession {
 
     public void adapt(int level, int replayFps) {
         int fps = replayFps > 0 ? Math.min(activeFps, replayFps) : activeFps;
-        int rate = replayFps >= 0 ? Math.min(12_000_000, activeBitrate * 3 / 4) : activeBitrate;
+        int rate = activeBitrate;
         if (level > 0) {
             fps = level == 2 ? Math.min(24, fps / 2) : Math.min(45, fps * 3 / 4);
             rate = level == 2 ? rate / 2 : rate * 3 / 4;
@@ -2097,7 +2099,8 @@ public class RecordingSession {
     public void preferMovie(EncoderSettings normal) throws IOException {
         synchronized (sessionLifecycleLock) {
             if (settings.getResolution() == normal.getResolution()
-                    && settings.getFpsValue() == normal.getFpsValue()) return;
+                    && settings.getFpsValue() == normal.getFpsValue()
+                    && settings.targetBps == normal.targetBps) return;
             route(false, false);
             shutdownEncoders(true);
             settings = normal;

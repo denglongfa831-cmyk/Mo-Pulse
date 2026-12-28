@@ -36,6 +36,10 @@ internal class ReplayPolicy {
         return true
     }
 
+    fun retry(pkg: String) {
+        if (prompted == pkg) prompted = null
+    }
+
     fun resume(pkg: String): Boolean {
         val replace = owner != null && owner != pkg
         owner = pkg
@@ -59,4 +63,17 @@ internal class ReplayPolicy {
 internal data class ReplayConfig(val enabled: Boolean = false, val games: Set<String> = emptySet()) {
     val watching get() = enabled && games.isNotEmpty()
     fun accepts(pkg: String, systemGame: Boolean) = if (enabled) pkg in games else systemGame
+}
+
+internal class ChannelRetry {
+    private var failures = 0
+    private var after = 0L
+    fun ready(now: Long) = failures < 5 && now >= after
+    fun failed(now: Long, denied: Boolean = false) {
+        if (denied) failures = 5
+        else {
+            after = now + (3000L shl failures)
+            failures++
+        }
+    }
 }

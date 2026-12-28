@@ -14,9 +14,11 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class ReplayRing(
     private val directory: File,
     seconds: Long,
-    private val capacity: Long = 256L shl 20,
+    private val capacity: Long = VideoBudget.capacity(16_000_000, seconds, 1),
     private val blockSize: Int = 4 shl 20,
     private val requireFocus: Boolean = false,
+    private val reserveExport: Boolean = false,
+    private val freeSpace: () -> Long = { directory.usableSpace },
 ) : Closeable {
     private val windowUs = seconds * 1_000_000
     private val frames = ArrayDeque<Frame>()
@@ -143,10 +145,16 @@ internal class ReplayRing(
         if (size == 0) return
         if (size > capacity) throw IOException("Replay frame exceeds cache")
         latestUs = maxOf(latestUs, pts)
-        while (frames.isNotEmpty() && (frames.first().pts < latestUs - windowUs ||
-                bytes + size > capacity || frames.size >= 48_000)) evict()
+        val retention = windowUs + if (requireFocus) 3_000_000 else 0
+        while (frames.isNotEmpty() && frames.first().pts < latestUs - retention) evict()
+        while (bytes + size > capacity || frames.size >= 48_000) {
+            if (reserveExport && frames.first().pts >= latestUs - windowUs)
+                throw IOException("Replay bitrate exceeded budget")
+            evict()
+        }
         val block = frames.lastOrNull()?.block?.takeIf { it.end + size <= blockSize } ?: run {
-            if (directory.usableSpace < (32L shl 20) + size) throw IOException("Low storage")
+            val reserve = if (reserveExport) maxOf(capacity - bytes, 0) + capacity * 103 / 100 else 0L
+            if (freeSpace() < VideoBudget.margin + reserve + size) throw IOException("Low storage")
             Block(directory)
         }
         val frame = Frame(block, block.end, size, pts, video, key, writtenNs)
@@ -175,7 +183,7 @@ internal class ReplayRing(
         while (last >= 0 && !frames[last].video) last--
         for (i in 0 until last) {
             val f = frames[i]
-            if (f.video && f.key) {
+            if (f.video && f.key && f.pts >= frames[last].pts - windowUs) {
                 val span = frames[last].pts - f.pts
                 val elapsed = frames[last].pts - (firstConfirmedKey ?: f.pts)
                 // The sync-frame boundary can be slightly inside a full rolling window.
@@ -195,7 +203,7 @@ internal class ReplayRing(
         var v = 0
         while (v < last) {
             val f = frames[v]
-            if (f.video && f.key && f.pts >= latestUs - windowUs) break
+            if (f.video && f.key && f.pts >= end - windowUs) break
             v++
         }
         if (v == last || frames[v].pts >= end) return null

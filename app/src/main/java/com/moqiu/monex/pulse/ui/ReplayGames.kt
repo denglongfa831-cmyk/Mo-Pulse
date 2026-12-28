@@ -25,11 +25,26 @@ internal fun GameAutomation(select: () -> Unit) {
     val context = LocalContext.current
     remember { ReplaySettings.read(context) }
     val config by ReplaySettings.state.pageState()
+    val storage = remember { context.getSharedPreferences("screen_replay", 0) }
+    var guidance by rememberSaveable { mutableStateOf(false) }
+    val manager = context.getSystemService(android.app.NotificationManager::class.java)
+    val restricted = context.getSystemService(android.app.ActivityManager::class.java).isBackgroundRestricted
+    val vendor = android.os.Build.MANUFACTURER.lowercase() in setOf("oppo", "oneplus", "realme")
     val notification = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (context.needsUsageAccess()) {
-            runCatching { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:${context.packageName}"))) }
-                .onFailure { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
-        }
+        guidance = context.needsUsageAccess() || !it || restricted ||
+            manager.getNotificationChannel("replay_consent")?.importance == android.app.NotificationManager.IMPORTANCE_NONE ||
+            vendor && !storage.getBoolean("bootHint", false)
+    }
+    fun settings(action: String) {
+        val uri = Uri.parse("package:${context.packageName}")
+        runCatching {
+            val intent = Intent(action)
+            if (action == Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                intent.putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            else intent.data = uri
+            context.startActivity(intent)
+        }.recoverCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)) }
+            .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } }
     }
     DisplayCard {
         SmartSwitch("指定游戏自动开启", Glyph.Bolt, config.enabled) {
@@ -40,8 +55,33 @@ internal fun GameAutomation(select: () -> Unit) {
             PreferenceRow(Glyph.Layers, "选择游戏", "已选 ${config.games.size} 个", onClick = select)
         }
     }
-    if (config.enabled && context.needsUsageAccess()) {
-        ReportTextButton("允许使用情况访问") { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+    if (config.enabled) {
+        val muted = !manager.areNotificationsEnabled() ||
+            manager.getNotificationChannel("replay_consent")?.importance == android.app.NotificationManager.IMPORTANCE_NONE
+        if (context.needsUsageAccess() || muted || restricted)
+            ReportTextButton("检查后台识别权限") { guidance = true }
+        if (guidance) {
+            fun dismiss() {
+                storage.edit().putBoolean("bootHint", true).apply()
+                guidance = false
+            }
+            ReportDialog("后台识别", ::dismiss, compact = true) {
+                Caption("解锁后恢复游戏识别。进入游戏时才申请共享屏幕，未弹窗时可点按通知。")
+                if (context.usageDenied()) Action(if (context.needsUsageAccess()) "允许使用情况访问" else "允许断线时识别游戏",
+                    Modifier.fillMaxWidth()) { dismiss(); settings(Settings.ACTION_USAGE_ACCESS_SETTINGS) }
+                if (muted) Action("允许授权通知", Modifier.fillMaxWidth()) {
+                    dismiss()
+                    settings(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                }
+                if (vendor || restricted) {
+                    Caption("请在系统应用管理中允许 MoPulse 自启动和后台运行。")
+                    Action("应用设置", Modifier.fillMaxWidth()) {
+                        dismiss()
+                        settings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    }
+                }
+            }
+        }
     }
 }
 

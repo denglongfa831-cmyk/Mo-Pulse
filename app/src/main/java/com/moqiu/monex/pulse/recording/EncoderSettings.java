@@ -6,13 +6,25 @@ import android.media.MediaFormat;
 final class EncoderSettings {
     private final int width, height, resolution, fps;
     private final boolean playback;
+    final int targetBps;
 
     EncoderSettings(int width, int height, int resolution, int fps, boolean playback) {
+        this(width, height, resolution, fps, playback, 0);
+    }
+
+    EncoderSettings(int width, int height, int resolution, int fps, boolean playback, int targetBps) {
+        this.targetBps = targetBps;
         this.width = width;
         this.height = height;
         this.resolution = resolution;
         this.fps = fps;
         this.playback = playback;
+    }
+
+    int estimatedBps() {
+        int[] dims = getResolutionDimensions(resolution, 2, 2);
+        return targetBps > 0 ? targetBps :
+            RecordingSession.computeDynamicBitrate(dims[0], dims[1], fps, getVideoMimeType());
     }
 
     String getVideoMimeType() { return MediaFormat.MIMETYPE_VIDEO_HEVC; }

@@ -30,6 +30,13 @@ internal class ReplayOutput(context: Context, val seconds: Long) : Closeable {
     private var previousVideo: MediaFormat? = null
     private var previousAudio: MediaFormat? = null
 
+    // Called before the first packet of each encoder generation.
+    fun configure(bps: Int, gop: Int) {
+        ring.close()
+        ring = ReplayRing(app.cacheDir, seconds, VideoBudget.capacity(bps, seconds, gop),
+            requireFocus = true, reserveExport = true)
+    }
+
     fun changeFormat() {
         previous?.close()
         previous = ring
@@ -71,11 +78,17 @@ internal class ReplayOutput(context: Context, val seconds: Long) : Closeable {
             return toast("回放缓冲中")
         }
         val audio = (if (latest == null) previousAudio else audioFormat)?.takeIf { clip.hasAudio }
+        val cost = clip.sizeBytes * 103 / 100
+        if (app.cacheDir.usableSpace < VideoBudget.margin + reserved.get() + cost * 2) {
+            clip.close()
+            return toast("存储空间不足，无法导出回放")
+        }
         if (inFlight.incrementAndGet() > 3) {
             inFlight.decrementAndGet()
             clip.close()
             return toast("回放保存中，请稍后再试")
         }
+        reserved.addAndGet(cost)
         val game = gamePackage
         exports.execute {
             try {
@@ -84,7 +97,7 @@ internal class ReplayOutput(context: Context, val seconds: Long) : Closeable {
                     val ms = publish(it, video, audio, game)
                     savedClip = SavedClip(ms, android.os.SystemClock.elapsedRealtime())
                     runCatching { vibrate() }
-                    toast("回放已保存至相册")
+                    toast("已保存 ${ms / 1000} 秒回放至相册")
                 }
             } catch (e: Exception) {
                 android.util.Log.w("MoPulse", "Replay export failed", e)
@@ -94,6 +107,7 @@ internal class ReplayOutput(context: Context, val seconds: Long) : Closeable {
                     else -> "回放写入失败"
                 })
             } finally {
+                reserved.addAndGet(-cost)
                 inFlight.decrementAndGet()
             }
         }
@@ -109,8 +123,7 @@ internal class ReplayOutput(context: Context, val seconds: Long) : Closeable {
     }
 
     private fun publish(clip: ReplayRing.Clip, video: MediaFormat, audio: MediaFormat?, game: String?): Long {
-        if (Environment.getExternalStorageDirectory().usableSpace < clip.sizeBytes +
-            (32L shl 20)) throw IOException("Low storage")
+        if (Environment.getExternalStorageDirectory().usableSpace < clip.sizeBytes * 103 / 100 + VideoBudget.margin) throw IOException("Low storage")
         val resolver = app.contentResolver
         val values = ContentValues().apply {
             val suffix = game?.let { "_$it" }.orEmpty()
@@ -180,6 +193,7 @@ internal class ReplayOutput(context: Context, val seconds: Long) : Closeable {
             }
         }
         private val inFlight = AtomicInteger()
+        private val reserved = java.util.concurrent.atomic.AtomicLong()
 
         fun recover(context: Context) {
             val app = context.applicationContext

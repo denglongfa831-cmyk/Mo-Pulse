@@ -20,7 +20,7 @@ internal object ReplayFocus {
 internal fun Context.needsUsageAccess(): Boolean =
     PulsePreferences.currentMode(this) == WorkMode.Normal && usageDenied()
 
-private fun Context.usageDenied() =
+internal fun Context.usageDenied() =
         getSystemService(AppOpsManager::class.java).checkOpNoThrow(
             AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName) != AppOpsManager.MODE_ALLOWED
 
@@ -85,6 +85,30 @@ internal class GameWatch(private val app: Context, private val report: (String?,
         return resumed
     }
 
+    private var retry = ChannelRetry()
+    private var reconnectAt = 0L
+
+    private suspend fun connect(mode: WorkMode, now: Long): MonitorSession? {
+        if (mode == WorkMode.Adb) {
+            if (AdbCommands.link.value.verified) return AdbCommands.openMonitor {}
+            if (now >= reconnectAt) {
+                reconnectAt = now + 120_000
+                withContext(Dispatchers.Main) { AdbSession.reconnect(app) }
+            }
+        }
+        if (mode != WorkMode.Root || !retry.ready(now)) return null
+        if (!RootCommands.hasSu()) {
+            retry.failed(now)
+            return null
+        }
+        var rejected = false
+        val session = RootCommands.openMonitor { reason ->
+            if (!reason.startsWith("启动 ")) rejected = true
+        }
+        if (session == null) retry.failed(now, rejected) else retry = ChannelRetry()
+        return session
+    }
+
     fun start() {
         ReplayFocus.observer = observe
         scope.launch {
@@ -103,6 +127,9 @@ internal class GameWatch(private val app: Context, private val report: (String?,
                         channel?.close()
                         channel = null
                         previous = mode
+                        retry = ChannelRetry()
+                        reconnectAt = 0
+                        if (mode == WorkMode.Adb) AdbCommands.watchShizuku(true)
                         resumed = null
                         cursor = System.currentTimeMillis() - 300_000
                     }
@@ -113,19 +140,17 @@ internal class GameWatch(private val app: Context, private val report: (String?,
                     } else {
                         val at = SystemClock.elapsedRealtimeNanos()
                         val target = runCatching {
-                            if (mode == WorkMode.Normal) usage(at)
+                            if (channel == null) channel = connect(mode, SystemClock.elapsedRealtime())
+                            val focus = channel?.read(MonitorRead.Focus)
+                            if (focus?.success == true)
+                                foregroundSnapshot(focus.output, emptyList()).smartForeground(app.packageName)
                             else {
-                                if (channel == null) channel = mode.backend()?.openMonitor {}
-                                val focus = channel?.read(MonitorRead.Focus)
-                                if (focus?.success == true)
-                                    foregroundSnapshot(focus.output, emptyList()).smartForeground(app.packageName)
-                                else {
-                                    channel?.close()
-                                    channel = null
-                                    null
-                                }
+                                if (channel != null && mode == WorkMode.Root) retry.failed(SystemClock.elapsedRealtime())
+                                channel?.close()
+                                channel = null
+                                null
                             }
-                        }.getOrNull()
+                        }.getOrNull() ?: runCatching { usage(at) }.getOrNull()
                         emitFocus(target, at)
                     }
                     delay(if (!power.isInteractive || guard.isKeyguardLocked) 3000 else if (videoState.value.replay) 950 else 1500)

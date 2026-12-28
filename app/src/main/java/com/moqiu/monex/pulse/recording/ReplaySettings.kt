@@ -13,6 +13,8 @@ internal const val REQUEST_ID = 3093
 internal object ReplaySettings {
     val state = MutableStateFlow(ReplayConfig())
     @Volatile private var loaded = false
+    @Volatile var failedRequest: String? = null
+    @Volatile var requesting = false
     @Volatile var pending: String? = null
 
     @Synchronized fun read(context: Context): ReplayConfig {
@@ -38,5 +40,15 @@ internal object ReplaySettings {
             val intent = Intent(context, ScreenService::class.java).setAction(SYNC_GAMES)
             if (watch) context.startForegroundService(intent) else context.startService(intent)
         }.onFailure { Toast.makeText(context, "系统限制后台识别，请重新开启", Toast.LENGTH_SHORT).show() }
+    }
+}
+
+// BOOT_COMPLETED is delivered after credential storage becomes available.
+class ReplayBoot : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED ||
+            !context.getSystemService(android.os.UserManager::class.java).isUserUnlocked) return
+        ReplayOutput.recover(context)
+        ReplaySettings.sync(context)
     }
 }
