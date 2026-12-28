@@ -49,6 +49,9 @@ internal data class VideoState(val phase: Phase = Phase.Idle, val seconds: Long 
     val action get() = if (phase == Phase.Paused) "继续录制" else "暂停录制"
 }
 
+@Volatile internal var currentReplay: ReplayOutput? = null
+private const val WATCH_CHANNEL = "replay_games"
+private const val CONSENT_CHANNEL = "replay_consent"
 internal val videoState = MutableStateFlow(VideoState())
 internal const val NOTICE_ID = 3091
 internal const val START_VIDEO = "video.start"
@@ -150,7 +153,8 @@ class ScreenService : Service() {
                     adjust()
                 } else {
                     lastFocus = SystemClock.elapsedRealtimeNanos()
-                    game = false
+                    pauseGame()
+                    expireIfNeeded()
                     route()
                     if (movie) tick.run()
                 }
@@ -167,13 +171,15 @@ class ScreenService : Service() {
         if (level > 0) queue.postDelayed(cool, 30_000)
     }
 
-    private val stale = Runnable { game = false; route() }
+    private val stale = Runnable { pauseGame(); clearPrompt() }
 
     private fun route() {
         val current = session ?: return
         val visible = unlocked
         val record = movie && !paused && visible
         val cache = replay != null && game && visible && contentVisible
+        replay?.buffering = cache
+        currentReplay = replay
         if (record && started == 0L) started = SystemClock.elapsedRealtime()
         if (!record && started != 0L) {
             elapsed += SystemClock.elapsedRealtime() - started
@@ -182,24 +188,155 @@ class ScreenService : Service() {
         runCatching { current.route(record, cache) }.onFailure { end("录屏连接已断开") }
     }
 
+    private val policy = ReplayPolicy()
+    private var autoSession = false
+    private var config = ReplayConfig()
+    private val notifications by lazy { getSystemService(NotificationManager::class.java) }
+    private val expire = Runnable { expireIfNeeded() }
+
+    private fun expireIfNeeded(): Boolean {
+        if (!policy.expired(SystemClock.elapsedRealtime())) return false
+        closeReplay("")
+        return true
+    }
+
+    private fun pauseGame() {
+        if (!game) return
+        game = false
+        route()
+        policy.pause(SystemClock.elapsedRealtime())
+        queue.removeCallbacks(expire)
+        queue.postDelayed(expire, HOLD_MS)
+    }
+
+    private fun clearPrompt() {
+        if (ReplaySettings.pending != null) {
+            ReplaySettings.pending = null
+            notifications.cancel(REQUEST_ID)
+        }
+    }
+
+    private fun requestConsent(pkg: String) {
+        ReplaySettings.pending = pkg
+        val intent = Intent(this, com.moqiu.monex.pulse.ui.ReplayConsent::class.java)
+            .putExtra(AUTO_GAME, pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        main.post {
+            if (ReplaySettings.pending != pkg || !unlocked || videoState.value.phase != Phase.Idle) return@post
+            // Background launches may be silently ignored. The notification opens the activity directly.
+            runCatching { startActivity(intent) }
+            main.postDelayed({
+                if (ReplaySettings.pending == pkg && videoState.value.phase == Phase.Idle) {
+                    val tap = PendingIntent.getActivity(this, REQUEST_ID, intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                    runCatching {
+                        notifications.notify(REQUEST_ID, Notification.Builder(this, CONSENT_CHANNEL)
+                            .setSmallIcon(R.drawable.ic_tile_replay).setContentTitle("开启高能回放")
+                            .setContentText("点按授权屏幕共享").setContentIntent(tap)
+                            .setAutoCancel(true).setOnlyAlertOnce(true).build())
+                    }
+                }
+            }, 900)
+        }
+    }
+
+    private fun attachReplay(automatic: Boolean) {
+        val current = session ?: return
+        if (replay != null) return
+        autoSession = automatic
+        replay = createReplay()
+        current.setReplay(replay)
+        watchGame()
+        refresh()
+    }
+
     private fun watchGame() {
-        val owner = replay ?: return
+        if (watch != null) return
         lastFocus = SystemClock.elapsedRealtimeNanos()
-        watch = GameWatch(applicationContext) { active, at ->
+        watch = GameWatch(applicationContext) { pkg, obscured, at ->
             queue.post {
-                if (owner !== replay || at <= lastFocus || SystemClock.elapsedRealtimeNanos() - at > 2_500_000_000L)
+                if (watch == null || at <= lastFocus || SystemClock.elapsedRealtimeNanos() - at > 2_500_000_000L)
                     return@post
                 lastFocus = at
                 queue.removeCallbacks(stale)
                 queue.postDelayed(stale, 2500)
-                val playing = active && unlocked
-                if (playing) session?.confirmGame()
-                if (playing != game) {
-                    game = playing
+                if (expireIfNeeded()) return@post
+                val target = pkg?.takeIf { unlocked && contentVisible && (!config.enabled || it in config.games) }
+                val stable = policy.observe(target, SystemClock.elapsedRealtime(), obscured || !unlocked)
+                if (!unlocked || !obscured && ReplaySettings.pending != target) clearPrompt()
+                if (target == null || policy.owner != target) pauseGame()
+                if (target == null) return@post
+                if (replay == null) {
+                    if (!stable || !config.watching || !policy.request(target)) return@post
+                    if (session == null) {
+                        requestConsent(target)
+                        return@post
+                    }
+                    attachReplay(true)
+                }
+                if (policy.owner != target && !stable) return@post
+                queue.removeCallbacks(expire)
+                if (policy.resume(target)) {
+                    // Detach both format generations and reset the keyframe clock before switching games.
+                    val replacement = ReplayOutput(this, checkNotNull(replay).seconds)
+                    session?.setReplay(replacement)
+                    replay = replacement
+                }
+                replay?.gamePackage = target
+                if (game) session?.confirmGame(at)
+                else {
+                    game = true
                     route()
                 }
             }
         }.also { it.start() }
+    }
+
+    private fun stopWatching() {
+        clearPrompt()
+        watch?.stop()
+        watch = null
+        queue.removeCallbacks(stale)
+        queue.removeCallbacks(expire)
+    }
+
+    private fun releaseBuffer() {
+        game = false
+        replay = null
+        currentReplay = null
+        autoSession = false
+        policy.release()
+        queue.removeCallbacks(expire)
+        if (!config.watching) stopWatching()
+    }
+
+    private fun waiting() {
+        notifications.createNotificationChannel(NotificationChannel(WATCH_CHANNEL, "指定游戏回放", NotificationManager.IMPORTANCE_LOW))
+        notifications.createNotificationChannel(NotificationChannel(CONSENT_CHANNEL, "回放授权", NotificationManager.IMPORTANCE_DEFAULT))
+        val open = PendingIntent.getActivity(this, WATCH_ID, Intent(this, com.moqiu.monex.pulse.MainActivity::class.java)
+            .setAction("replay.settings"), PendingIntent.FLAG_IMMUTABLE)
+        val notice = Notification.Builder(this, WATCH_CHANNEL).setSmallIcon(R.drawable.ic_tile_replay)
+            .setContentTitle("高能回放").setContentText("等待游戏").setOngoing(true)
+            .setOnlyAlertOnce(true).setShowWhen(false).setContentIntent(open).build()
+        if (Build.VERSION.SDK_INT >= 34)
+            startForeground(WATCH_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        else startForeground(WATCH_ID, notice)
+    }
+
+    private fun syncGames(startId: Int) {
+        val settings = ReplaySettings.read(this).let { if (needsUsageAccess()) ReplayConfig() else it }
+        if (!begun) {
+            if (settings.watching) waiting() else stopSelf(startId)
+        }
+        queue.post {
+            if (config != settings) {
+                config = settings
+                clearPrompt()
+                lastFocus = SystemClock.elapsedRealtimeNanos()
+                if (autoSession && !settings.watching || settings.enabled && policy.owner?.let { it !in settings.games } == true)
+                    closeReplay("")
+            }
+            if (settings.watching || replay != null) watchGame() else stopWatching()
+        }
     }
 
     private fun createReplay(): ReplayOutput {
@@ -236,7 +373,11 @@ class ScreenService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val grant = intent?.getParcelableExtra("projection", Intent::class.java)
+        if (intent == null || intent.action == SYNC_GAMES) {
+            syncGames(startId)
+            return if (ReplaySettings.read(this).watching) START_STICKY else START_NOT_STICKY
+        }
+        val grant = intent.getParcelableExtra("projection", Intent::class.java)
         if (!begun && grant != null) {
             begun = true
             try {
@@ -245,27 +386,37 @@ class ScreenService : Service() {
                 videoState.value = VideoState(Phase.Starting)
                 startForeground(NOTICE_ID, pulseNotification(MonitorRuntime.state.value.running),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                notifications.cancel(WATCH_ID)
                 val standby = intent.action == START_REPLAY
                 val options = ScreenOptions.read(this, standby)
-                val config = encoderSettings(options)
+                val encoding = encoderSettings(options)
                 queue.post {
+                    config = ReplaySettings.read(this)
+                    val requested = intent.getStringExtra(AUTO_GAME)
+                    autoSession = standby && requested != null
+                    if (standby && requested != null) {
+                        policy.resume(requested)
+                        policy.pause(SystemClock.elapsedRealtime())
+                        queue.postDelayed(expire, HOLD_MS)
+                    }
+                    clearPrompt()
+                    contentVisible = true
+                    elapsed = 0
+                    started = 0
+                    paused = false
                     movie = !standby
                     if (standby) replay = createReplay() else limitMs = options.seconds * 1000
-                    begin(grant, config)
+                    begin(grant, encoding)
                 }
             } catch (e: Exception) {
                 finish("无法启动录屏，请重新授权")
             }
-        } else if (!begun) stopSelf(startId)
+        } else if (!begun) syncGames(startId)
         else queue.post {
             val current = session ?: return@post
-            when (intent?.action) {
-                SAVE_REPLAY -> return@post replay?.save() ?: Unit
-                START_REPLAY -> if (replay == null) {
-                    replay = createReplay()
-                    current.setReplay(replay)
-                    watchGame()
-                }
+            when (intent.action) {
+                SAVE_REPLAY -> { if (!expireIfNeeded()) replay?.save() ?: message("回放已关闭"); return@post }
+                START_REPLAY -> return@post attachReplay(intent.hasExtra(AUTO_GAME))
                 STOP_REPLAY -> return@post closeReplay()
                 START_VIDEO -> if (!movie) {
                     val options = ScreenOptions.read(this)
@@ -288,31 +439,32 @@ class ScreenService : Service() {
             }
             refresh()
         }
-        return START_NOT_STICKY
+        return if (ReplaySettings.read(this).watching) START_STICKY else START_NOT_STICKY
     }
 
-    private fun begin(data: Intent, config: EncoderSettings) {
+    private fun begin(data: Intent, encoding: EncoderSettings) {
         try {
             val projection = requireNotNull(getSystemService(MediaProjectionManager::class.java)
                 .getMediaProjection(Activity.RESULT_OK, data))
-            val current = RecordingSession(this, projection, config, replay)
+            val current = RecordingSession(this, projection, encoding, replay)
             session = current
             current.setVisibilityListener { visible ->
+                if (session !== current) return@setVisibilityListener
                 contentVisible = visible
-                if (!visible) game = false
+                if (!visible) pauseGame()
                 route()
             }
-            current.setListener { queue.post { end("系统已结束屏幕共享") } }
-            current.setFailureHandlers({ stopMovie(true, "录屏写入失败") }, { closeReplay("回放缓存失败，请检查存储空间") })
+            current.setListener { queue.post { if (session === current) end("系统已结束屏幕共享") } }
+            current.setFailureHandlers({ if (session === current) stopMovie(true, "录屏写入失败") },
+                { if (session === current) closeReplay("回放缓存失败，请检查存储空间") })
             current.start()
-            if (replay != null) watchGame()
+            if (replay != null || config.watching) watchGame()
             refresh()
         } catch (e: Exception) {
             android.util.Log.e("MoPulse", "Screen capture failed", e)
-            watch?.stop()
             session?.stop() ?: replay?.close()
             session = null
-            replay = null
+            releaseBuffer()
             main.post { finish("录屏失败，请检查授权、存储空间或降低画质") }
         }
     }
@@ -366,22 +518,17 @@ class ScreenService : Service() {
     private fun closeReplay(text: String = "高能回放已关闭") {
         if (replay == null) return
         if (!movie) return end(text)
-        watch?.stop()
-        watch = null
-        game = false
-        replay = null
-        queue.removeCallbacks(stale)
+        releaseBuffer()
         session?.setReplay(null)
-        message(text)
+        if (text.isNotBlank()) message(text)
         refresh()
     }
 
     private fun end(reason: String? = null) {
         val current = session ?: return
         session = null
-        watch?.stop()
-        watch = null
-        replay = null
+        releaseBuffer()
+        queue.removeCallbacks(cool)
         queue.removeCallbacks(tick)
         if (movie) publish(VideoState(Phase.Saving))
         current.stop()
@@ -391,8 +538,14 @@ class ScreenService : Service() {
 
     private fun finish(message: String) {
         if (!begun) return
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-        stopSelf()
+        if (message.isNotBlank()) Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        if (ReplaySettings.read(this).watching && !needsUsageAccess()) {
+            begun = false
+            videoState.value = VideoState()
+            waiting()
+            restoreNotice()
+            queue.post { contentVisible = true; watchGame() }
+        } else stopSelf()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -403,10 +556,17 @@ class ScreenService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
+    private fun restoreNotice() {
+        val monitor = MonitorRuntime.state.value
+        if (monitor.running || monitor.initializing) runCatching {
+            notifications.notify(NOTICE_ID, pulseNotification(true))
+        } else notifications.cancel(NOTICE_ID)
+    }
+
     override fun onDestroy() {
         unregisterReceiver(events)
         power.removeThermalStatusListener(thermal)
-        queue.post { watch?.stop(); session?.stop(); session = null }
+        queue.post { stopWatching(); session?.stop(); session = null; currentReplay = null }
         worker.quitSafely()
         if (begun) {
             begun = false

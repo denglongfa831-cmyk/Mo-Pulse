@@ -56,6 +56,7 @@ internal enum class Tab(val label: String, val icon: SfSymbol) {
 }
 
 private enum class Route(val label: String) {
+    Games("选择游戏"), Replays("全部回放"),
     Main(""), Smart("智能记录"), SmartApps("指定应用"), Settings("设置"), Permission("权限管理"), About("关于MoPulse"), License("开源许可证"), Safety("显示安全保护"), Schemes("我的显示方案"), Overlay("悬浮监视窗"), Hud("悬浮监视窗设置"), Glass("液态玻璃效果"), Chart("性能曲线"), MonitorDetails("详细参数"), RecordDetail("性能报告"),
 }
 
@@ -63,7 +64,7 @@ private enum class Modal { Appearance, Reset }
 
 @Composable
 internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devices: DeviceReader,
-                      controls: DisplayController, rates: RefreshRateController, schemes: DisplaySchemes, dark: Boolean) {
+                      controls: DisplayController, rates: RefreshRateController, schemes: DisplaySchemes, dark: Boolean, videoPage: Boolean? = null) {
     val preferences by stored.state.collectAsState()
     val permissions by manager.state.collectAsState()
     val display = devices.display.collectAsState()
@@ -82,7 +83,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
     val optical = preferences.glass && opticsSupported
     val displayDraft = rememberSaveable(saver = DisplayDraft.Saver) { DisplayDraft() }
     var restore by rememberSaveable { mutableStateOf<DisplayRestore?>(null) }
-    var tab by rememberSaveable { mutableStateOf(Tab.Home) }
+    var tab by rememberSaveable { mutableStateOf(if (videoPage == null) Tab.Home else Tab.Video) }
     var comparisonSeed by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedRecord by rememberSaveable { mutableStateOf<String?>(null) }
     var route by rememberSaveable { mutableStateOf(Route.Main) }
@@ -194,6 +195,10 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                             null -> Route.valueOf(key).label
                         }
                         holder.SaveableStateProvider(key) {
+                            if (key == Route.Replays.name) {
+                                ReplayGrid(scrolls.getValue(key), navbar, requestBack)
+                                return@SaveableStateProvider
+                            }
                             PulsePage(
                                 title = title, brand = primary == Tab.Home,
                                 scroll = scrolls.getValue(key),
@@ -223,7 +228,8 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                     Route.Schemes.name -> {
                                         DisplaySchemesPage(savedSchemes, schemes, displayDraft, display.value, original, safety, controls)
                                     }
-                                    Tab.Video.name -> ScreenPage()
+                                    Tab.Video.name -> ScreenPage(videoPage, { route = Route.Games }, { route = Route.Replays })
+                                    Route.Games.name -> GameSelection()
                                     Tab.Monitor.name -> {
                                         MonitorPage(mode, permissions.verified(mode), { permissionPage(Route.Main) }, {
                                             overlayParent = Route.Main

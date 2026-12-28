@@ -17,10 +17,16 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-internal class ReplayOutput(context: Context, private val seconds: Long) : Closeable {
+internal data class SavedClip(val durationMs: Long, val at: Long)
+@Volatile internal var savedClip: SavedClip? = null
+
+internal class ReplayOutput(context: Context, val seconds: Long) : Closeable {
     private val app = context.applicationContext
-    private var ring = ReplayRing(app.cacheDir, seconds, requireFocus = true)
-    private var previous: ReplayRing? = null
+    @Volatile var gamePackage: String? = null
+    @Volatile var buffering = false
+    fun bufferedUs() = ring.bufferedUs(true).takeIf { it > 0 } ?: previous?.bufferedUs(true) ?: 0L
+    @Volatile private var ring = ReplayRing(app.cacheDir, seconds, requireFocus = true)
+    @Volatile private var previous: ReplayRing? = null
     private var previousVideo: MediaFormat? = null
     private var previousAudio: MediaFormat? = null
 
@@ -34,9 +40,9 @@ internal class ReplayOutput(context: Context, private val seconds: Long) : Close
         audioFormat = null
     }
 
-    fun focus(game: Boolean): Long {
-        val end = ring.focus(game)
-        if (game && previous != null && end > 0 && ring.ready()) {
+    @JvmOverloads fun focus(game: Boolean, observedNs: Long = Long.MAX_VALUE): Long {
+        val end = ring.focus(game, observedNs)
+        if (game && previous != null && end > 0 && ring.bufferedUs() > 0) {
             previous?.close()
             previous = null
         }
@@ -48,7 +54,8 @@ internal class ReplayOutput(context: Context, private val seconds: Long) : Close
     @Volatile private var cancelled = false
 
     fun write(video: Boolean, data: ByteBuffer, info: MediaCodec.BufferInfo) {
-        ring.append(data, info.presentationTimeUs, video, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
+        ring.append(data, info.presentationTimeUs, video, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0,
+            android.os.SystemClock.elapsedRealtimeNanos())
     }
 
     private fun toast(message: String) = app.mainExecutor.execute {
@@ -69,25 +76,45 @@ internal class ReplayOutput(context: Context, private val seconds: Long) : Close
             clip.close()
             return toast("回放保存中，请稍后再试")
         }
+        val game = gamePackage
         exports.execute {
             try {
-                clip.use { if (!cancelled) publish(it, video, audio) }
-                if (!cancelled) toast("回放已保存至相册")
+                clip.use {
+                    if (cancelled) return@execute
+                    val ms = publish(it, video, audio, game)
+                    savedClip = SavedClip(ms, android.os.SystemClock.elapsedRealtime())
+                    runCatching { vibrate() }
+                    toast("回放已保存至相册")
+                }
             } catch (e: Exception) {
                 android.util.Log.w("MoPulse", "Replay export failed", e)
-                if (!cancelled) toast("回放保存失败，请检查存储空间")
+                if (!cancelled) toast(when {
+                    e is SecurityException -> "无法写入相册"
+                    e.message == "Low storage" -> "存储空间不足"
+                    else -> "回放写入失败"
+                })
             } finally {
                 inFlight.decrementAndGet()
             }
         }
     }
 
-    private fun publish(clip: ReplayRing.Clip, video: MediaFormat, audio: MediaFormat?) {
+    @Suppress("DEPRECATION")
+    private fun vibrate() {
+        if (android.provider.Settings.System.getInt(app.contentResolver,
+                android.provider.Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 0) return
+        app.getSystemService(android.os.VibratorManager::class.java).defaultVibrator.vibrate(
+            android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_TICK),
+            android.os.VibrationAttributes.createForUsage(android.os.VibrationAttributes.USAGE_TOUCH))
+    }
+
+    private fun publish(clip: ReplayRing.Clip, video: MediaFormat, audio: MediaFormat?, game: String?): Long {
         if (Environment.getExternalStorageDirectory().usableSpace < clip.sizeBytes +
             (32L shl 20)) throw IOException("Low storage")
         val resolver = app.contentResolver
         val values = ContentValues().apply {
-            put(Media.DISPLAY_NAME, "MoPulse_Replay_${System.currentTimeMillis()}.mp4")
+            val suffix = game?.let { "_$it" }.orEmpty()
+            put(Media.DISPLAY_NAME, "MoPulse_Replay_${System.currentTimeMillis()}$suffix.mp4")
             put(Media.MIME_TYPE, "video/mp4")
             put(Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/MoPulse")
             put(Media.IS_PENDING, 1)
@@ -116,9 +143,15 @@ internal class ReplayOutput(context: Context, private val seconds: Long) : Close
                     muxer.release()
                 }
             }
+            val duration = android.media.MediaMetadataRetriever().use {
+                it.setDataSource(app, uri)
+                it.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            }
+            check(duration != null && duration > 0)
             values.clear()
             values.put(Media.IS_PENDING, 0)
             check(!cancelled && resolver.update(uri, values, null, null) == 1)
+            return duration
         } catch (e: Exception) {
             resolver.delete(uri, null, null)
             throw e

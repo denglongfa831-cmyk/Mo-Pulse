@@ -9,6 +9,7 @@ import android.service.quicksettings.TileService
 import android.widget.Toast
 import com.moqiu.monex.pulse.MainActivity
 import com.moqiu.monex.pulse.R
+import com.moqiu.monex.pulse.recording.*
 import com.moqiu.monex.pulse.display.DisplaySession
 import com.moqiu.monex.pulse.monitor.CaptureRecorder
 import com.moqiu.monex.pulse.monitor.HudProfile
@@ -167,3 +168,97 @@ internal fun tilePresentation(
     })
 }
 
+
+internal data class VideoTile(val label: String, val subtitle: String, val active: Boolean)
+
+internal fun replayTile(enabled: Boolean, buffering: Boolean, us: Long, limit: Long, savedMs: Long?): VideoTile {
+    if (savedMs != null) return VideoTile("已保存 ✓", com.moqiu.monex.pulse.monitor.elapsedLabel(
+        ((savedMs + 500) / 1000).coerceAtLeast(1)), true)
+    if (!enabled) return VideoTile("高能回放", "已关闭", false)
+    if (!buffering && us == 0L) return VideoTile("高能回放", "等待游戏", true)
+    // A rolling clip starts on a key frame and omits the unconfirmed tail.
+    val duration = if (limit >= 60) "${limit / 60}分钟" else "${limit}秒"
+    val detail = if (us >= limit * 1_000_000) "最近$duration" else "已缓冲${us / 1_000_000}秒"
+    return VideoTile("保存回放", detail, true)
+}
+
+internal enum class TileAction { Ignore, OpenControls, Ask, Attach, Save }
+
+internal fun tileAction(replay: Boolean, state: VideoState, usageRequired: Boolean): TileAction = when {
+    state.phase == Phase.Starting || state.phase == Phase.Saving -> TileAction.Ignore
+    !replay -> TileAction.OpenControls
+    state.replay -> TileAction.Save
+    state.active && !usageRequired -> TileAction.Attach
+    else -> TileAction.Ask
+}
+
+class ScreenTileService : VideoTileService()
+class ReplayTileService : VideoTileService()
+
+abstract class VideoTileService : TileService() {
+    private val replay get() = this is ReplayTileService
+    private var listening: Job? = null
+
+    override fun onStartListening() {
+        super.onStartListening()
+        listening?.cancel()
+        listening = CoroutineScope(Dispatchers.Main.immediate).launch {
+            while (true) {
+                val state = videoState.value
+                val output = currentReplay
+                val saved = savedClip?.takeIf { android.os.SystemClock.elapsedRealtime() - it.at < 2500 }
+                val next = if (replay) replayTile(state.replay, output?.buffering == true,
+                    kotlinx.coroutines.withContext(Dispatchers.Default) { output?.bufferedUs() ?: 0L }, output?.seconds ?: 60, saved?.durationMs)
+                else VideoTile("录屏", state.noticeText.ifEmpty { "已关闭" }, state.active)
+                val tile = qsTile ?: break
+                val status = if (next.active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+                if (tile.label != next.label || tile.subtitle != next.subtitle || tile.state != status) {
+                    tile.label = next.label
+                    tile.subtitle = next.subtitle
+                    tile.state = status
+                    tile.stateDescription = next.subtitle
+                    tile.contentDescription = "${next.label}，${next.subtitle}"
+                    tile.updateTile()
+                }
+                kotlinx.coroutines.delay(750)
+            }
+        }
+    }
+
+    override fun onStopListening() {
+        listening?.cancel()
+        listening = null
+        super.onStopListening()
+    }
+
+    override fun onDestroy() {
+        listening?.cancel()
+        super.onDestroy()
+    }
+
+    override fun onClick() {
+        super.onClick()
+        unlockAndRun {
+            runCatching {
+                val state = videoState.value
+                when (tileAction(replay, state, replay && state.active && !state.replay && needsUsageAccess())) {
+                    TileAction.Save -> controlVideo(SAVE_REPLAY)
+                    TileAction.Attach -> controlVideo(START_REPLAY)
+                    TileAction.Ignore -> Unit
+                    TileAction.OpenControls, TileAction.Ask -> openHost()
+                }
+            }.onFailure { Toast.makeText(this, "系统限制快捷操作，请在录制页重试", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    @Suppress("DEPRECATION")
+    private fun openHost() {
+        val host = if (replay) com.moqiu.monex.pulse.ui.ReplayConsent::class.java
+            else com.moqiu.monex.pulse.ui.ScreenDialog::class.java
+        val intent = Intent(this, host).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(
+            this, 225, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        else startActivityAndCollapse(intent)
+    }
+}

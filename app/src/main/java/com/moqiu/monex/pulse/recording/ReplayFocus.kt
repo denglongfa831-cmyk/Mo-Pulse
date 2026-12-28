@@ -25,7 +25,7 @@ private fun Context.usageDenied() =
             AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName) != AppOpsManager.MODE_ALLOWED
 
 /** Reuse the live sampler. Only open a read-only fallback when monitoring is off. */
-internal class GameWatch(private val app: Context, private val report: (Boolean, Long) -> Unit) {
+internal class GameWatch(private val app: Context, private val report: (String?, Boolean, Long) -> Unit) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val home by lazy { app.homePackage() }
     private val usageStats by lazy { app.getSystemService(UsageStatsManager::class.java) }
@@ -36,7 +36,16 @@ internal class GameWatch(private val app: Context, private val report: (Boolean,
     private var resumed: ForegroundApp? = null
     @Volatile private var cached: Pair<String, Boolean>? = null
     private val observe: (ForegroundSnapshot?, Long) -> Unit = { view, time ->
-        scope.launch { report(isGame(view?.smartForeground(app.packageName)), time) }
+        scope.launch { emitFocus(view?.smartForeground(app.packageName), time) }
+    }
+
+    private fun emitFocus(target: ForegroundApp?, at: Long) {
+        val pkg = target?.packageName
+        val valid = target != null && target.recordable(app.packageName, home) &&
+            ReplaySettings.state.value.accepts(target.packageName, isGame(target))
+        val obscured = pkg == null || pkg.endsWith(".systemui") || pkg == app.packageName &&
+            target?.activity?.endsWith("ReplayConsent") == true
+        report(pkg?.takeIf { valid }, obscured, at)
     }
 
     @Suppress("DEPRECATION")
@@ -45,11 +54,12 @@ internal class GameWatch(private val app: Context, private val report: (Boolean,
         val pkg = target.packageName
         return cached?.takeIf { it.first == pkg }?.second ?: runCatching {
             val info = app.packageManager.getApplicationInfo(pkg, 0)
-            info.category == ApplicationInfo.CATEGORY_GAME || info.flags and ApplicationInfo.FLAG_IS_GAME != 0
+            info.isReplayGame()
         }.getOrDefault(false).also { cached = pkg to it }
     }
 
-    private fun usage(): ForegroundApp? {
+    private fun usage(sampleAt: Long): ForegroundApp? {
+        var interrupted = false
         if (app.usageDenied()) {
             resumed = null
             return null
@@ -61,13 +71,17 @@ internal class GameWatch(private val app: Context, private val report: (Boolean,
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED ->
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (resumed != null && resumed?.packageName != event.packageName) interrupted = true
                     resumed = ForegroundApp(event.packageName, event.className.orEmpty(), null)
+                }
                 UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED ->
-                    if (resumed?.packageName == event.packageName && resumed?.activity == event.className) resumed = null
+                    if (resumed?.packageName == event.packageName && resumed?.activity == event.className) { interrupted = true; resumed = null }
                 UsageEvents.Event.SCREEN_NON_INTERACTIVE -> resumed = null
             }
         }
+        // A quick out-and-back between samples must invalidate the entire tentative tail.
+        if (interrupted) report(null, true, sampleAt - 1)
         return resumed
     }
 
@@ -95,11 +109,11 @@ internal class GameWatch(private val app: Context, private val report: (Boolean,
                     if (!power.isInteractive || guard.isKeyguardLocked) {
                         channel?.close()
                         channel = null
-                        report(false, SystemClock.elapsedRealtimeNanos())
+                        report(null, true, SystemClock.elapsedRealtimeNanos())
                     } else {
                         val at = SystemClock.elapsedRealtimeNanos()
                         val target = runCatching {
-                            if (mode == WorkMode.Normal) usage()
+                            if (mode == WorkMode.Normal) usage(at)
                             else {
                                 if (channel == null) channel = mode.backend()?.openMonitor {}
                                 val focus = channel?.read(MonitorRead.Focus)
@@ -112,9 +126,9 @@ internal class GameWatch(private val app: Context, private val report: (Boolean,
                                 }
                             }
                         }.getOrNull()
-                        report(isGame(target), at)
+                        emitFocus(target, at)
                     }
-                    delay(950)
+                    delay(if (!power.isInteractive || guard.isKeyguardLocked) 3000 else if (videoState.value.replay) 950 else 1500)
                 }
             } finally { channel?.close() }
         }
@@ -125,3 +139,7 @@ internal class GameWatch(private val app: Context, private val report: (Boolean,
         scope.cancel()
     }
 }
+
+@Suppress("DEPRECATION")
+internal fun ApplicationInfo.isReplayGame() =
+    category == ApplicationInfo.CATEGORY_GAME || flags and ApplicationInfo.FLAG_IS_GAME != 0

@@ -88,6 +88,33 @@ class ReplayRingTest {
         }
     }
 
+    @Test fun delayedFocusResultCannotApprovePacketsWrittenAfterObservation() {
+        ReplayRing(temp.root, 15, requireFocus = true).use { ring ->
+            repeat(4) { i ->
+                ring.append(ByteBuffer.wrap(byteArrayOf(i.toByte())), i * 1000L, true, i == 0, 10L + i)
+            }
+            ring.focus(true, 11)
+            ring.snapshot()!!.use { assertEquals(2, it.frames.size) }
+            assertEquals(1000L, ring.focus(false))
+            ring.focus(true, 20)
+            ring.snapshot()!!.use { assertEquals(2, it.frames.size) }
+        }
+    }
+
+    @Test fun visibleProgressNeverIncludesUnconfirmedOrDiscardedSamples() {
+        ReplayRing(temp.root, 15, requireFocus = true).use { ring ->
+            ring.add(150, true)
+            ring.add(2150)
+            assertEquals(0L, ring.bufferedUs())
+            ring.focus(true)
+            ring.add(2900)
+            assertEquals(2000000L, ring.bufferedUs())
+            ring.focus(false)
+            assertEquals(2000000L, ring.bufferedUs())
+            repeat(3) { ring.snapshot()!!.use { assertEquals(2, it.frames.size) } }
+        }
+    }
+
     @Test fun replayDoesNotOfferNormalPauseOrTimer() {
         val state = VideoState(Phase.Replay)
         assertFalse(state.active)

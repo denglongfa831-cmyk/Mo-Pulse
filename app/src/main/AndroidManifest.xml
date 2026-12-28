@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
@@ -30,7 +31,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Pulse">
         <service android:name=".recording.ScreenService" android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
+            android:foregroundServiceType="mediaProjection|specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled foreground game recognition while awaiting screen capture consent" />
+        </service>
+        <activity android:name=".ui.ReplayPlayer" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" />
         <activity android:name=".ui.ReplayConsent" android:exported="false"
             android:theme="@style/Theme.Pulse.Recording" android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.replay" android:launchMode="singleTop" />
@@ -43,6 +49,10 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
         <service android:name=".permissions.PairService" android:exported="false"
@@ -57,6 +67,20 @@
             android:stopWithTask="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-started live performance and battery monitoring with an optional overlay, until the user stops it" />
+        </service>
+        <service android:name=".tiles.ScreenTileService" android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:label="@string/tile_screen" android:icon="@drawable/ic_tile_screen">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service android:name=".tiles.ReplayTileService" android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:label="@string/tile_replay" android:icon="@drawable/ic_tile_replay">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
         <service android:name=".tiles.RecordTileService" android:exported="true"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"

@@ -22,11 +22,23 @@ internal class ReplayRing(
     private val frames = ArrayDeque<Frame>()
     private var bytes = 0L
     private var latestUs = 0L
+    private var firstConfirmedKey: Long? = null
     private var closed = false
     private var unconfirmed = 0
 
     // Do not export the tail between the last two focus observations.
-    @Synchronized fun focus(game: Boolean): Long {
+    @Synchronized fun focus(game: Boolean, observedNs: Long = Long.MAX_VALUE): Long {
+        if (game && unconfirmed > 0) {
+            // The foreground query may have waited on a shell or on the video queue.
+            // Only seal packets that already existed when the focus was observed.
+            while (unconfirmed > 0) {
+                val frame = frames[frames.size - unconfirmed]
+                if (frame.writtenNs > observedNs) break
+                if (firstConfirmedKey == null && frame.video && frame.key) firstConfirmedKey = frame.pts
+                unconfirmed--
+            }
+            return latestUs
+        }
         if (!game && unconfirmed > 0) {
             repeat(unconfirmed) {
                 val frame = frames.removeLast()
@@ -66,7 +78,7 @@ internal class ReplayRing(
     }
 
     class Frame(val block: Block, val offset: Long, val size: Int, val pts: Long,
-                     val video: Boolean, val key: Boolean) {
+                     val video: Boolean, val key: Boolean, val writtenNs: Long) {
         fun read(buffer: ByteBuffer) {
             buffer.clear()
             buffer.limit(size)
@@ -125,7 +137,7 @@ internal class ReplayRing(
         old.block.release()
     }
 
-    @Synchronized fun append(data: ByteBuffer, pts: Long, video: Boolean, key: Boolean) {
+    @Synchronized fun append(data: ByteBuffer, pts: Long, video: Boolean, key: Boolean, writtenNs: Long = 0) {
         check(!closed)
         val size = data.remaining()
         if (size == 0) return
@@ -137,7 +149,7 @@ internal class ReplayRing(
             if (directory.usableSpace < (32L shl 20) + size) throw IOException("Low storage")
             Block(directory)
         }
-        val frame = Frame(block, block.end, size, pts, video, key)
+        val frame = Frame(block, block.end, size, pts, video, key, writtenNs)
         block.retain()
         try {
             block.append(data)
@@ -155,6 +167,23 @@ internal class ReplayRing(
     @Synchronized fun ready(): Boolean {
         val start = frames.firstOrNull { it.video && it.key } ?: return false
         return (frames.lastOrNull { it.video }?.pts ?: 0) > start.pts
+    }
+
+    @Synchronized fun bufferedUs(showFullWindow: Boolean = false): Long {
+        val confirmed = frames.size - unconfirmed
+        var last = confirmed - 1
+        while (last >= 0 && !frames[last].video) last--
+        for (i in 0 until last) {
+            val f = frames[i]
+            if (f.video && f.key) {
+                val span = frames[last].pts - f.pts
+                val elapsed = frames[last].pts - (firstConfirmedKey ?: f.pts)
+                // The sync-frame boundary can be slightly inside a full rolling window.
+                if (showFullWindow && elapsed >= windowUs && span >= windowUs - 2_000_000) return windowUs
+                return span
+            }
+        }
+        return 0
     }
 
     @Synchronized fun snapshot(): Clip? {

@@ -37,6 +37,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 
 class MainActivity : ComponentActivity() {
+    private fun recordingPage(): Boolean? {
+        if (intent.action == "replay.settings") return true
+        if (intent.action != android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES) return null
+        return when (intent.getParcelableExtra(android.content.Intent.EXTRA_COMPONENT_NAME,
+                android.content.ComponentName::class.java)?.className) {
+            com.moqiu.monex.pulse.tiles.ReplayTileService::class.java.name -> true
+            com.moqiu.monex.pulse.tiles.ScreenTileService::class.java.name -> false
+            else -> null
+        }
+    }
+
     private lateinit var preferences: PulsePreferences
     private lateinit var permissions: PermissionManager
     private lateinit var devices: DeviceReader
@@ -67,6 +78,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        val videoPage = recordingPage()
         setContent {
             val prefs by preferences.state.collectAsState()
             val permission by permissions.state.collectAsState()
@@ -98,7 +110,7 @@ class MainActivity : ComponentActivity() {
                         }, onExit = ::finishAndRemoveTask,
                     )
                 }
-            } else PulseApp(preferences, permissions, devices, session.controls, session.rates, schemes, dark)
+            } else PulseApp(preferences, permissions, devices, session.controls, session.rates, schemes, dark, videoPage)
         }
     }
 
@@ -114,6 +126,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.moqiu.monex.pulse.recording.ReplaySettings.sync(this)
         permissions.onResume(preferences.state.value.mode)
         if (preferences.state.value.mode == WorkMode.Adb) com.moqiu.monex.pulse.permissions.AdbSession.reconnect(this)
         DisplaySession.get(this).rates.refresh()

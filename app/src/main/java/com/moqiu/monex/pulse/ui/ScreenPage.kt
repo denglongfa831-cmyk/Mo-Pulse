@@ -30,7 +30,8 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 
 @Composable
-internal fun ScreenPage(close: (() -> Unit)? = null) {
+internal fun ScreenPage(initial: Boolean? = null, games: () -> Unit = {}, history: () -> Unit = {},
+                        close: (() -> Unit)? = null) {
     val context = LocalContext.current
     val state by videoState.pageState()
     val prefs = remember { context.getSharedPreferences("screen_video", 0) }
@@ -58,9 +59,9 @@ internal fun ScreenPage(close: (() -> Unit)? = null) {
         }
         projection.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
     }
-    var replay by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(state.phase == Phase.Replay) }
+    var replay by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initial ?: (state.phase == Phase.Replay)) }
     if (close == null) {
-        DisplaySegmentedTrack(listOf("普通录屏", "高能回放"), if (replay) 1 else 0, true, directDrag = true) {
+        DisplaySegmentedTrack(listOf("录屏", "高能回放"), if (replay) 1 else 0, true, directDrag = true) {
             replay = it == 1
             editing = false
         }
@@ -69,9 +70,16 @@ internal fun ScreenPage(close: (() -> Unit)? = null) {
         Panel { StatusLine(Glyph.Video, if (state.phase == Phase.Starting) "正在准备…" else "正在保存…") }
         return
     }
-    if (state.phase != Phase.Idle) {
+    val editReplay = if (close == null) replay else state.active
+    if (close == null && !editing && (editReplay || !state.active)) {
+        androidx.compose.animation.Crossfade(targetState = editReplay, animationSpec = motion(), label = "录制预设") { standby ->
+            RecordingSettings(standby, options, { options.copy(seconds = it).save(context) }, { editing = true })
+        }
+        if (editReplay) GameAutomation(games)
+    }
+    if (state.phase != Phase.Idle && (close != null || (editReplay && state.replay) || (!editReplay && state.active))) {
         Panel {
-            if (state.active) {
+            if (state.active && (close != null || !editReplay)) {
                 SectionTitle(if (state.phase == Phase.Paused) "录制已暂停" else "录制中", state.subtitle)
                 AdaptiveColumns {
                     Action(state.action, Modifier.weight(1f)) {
@@ -87,7 +95,7 @@ internal fun ScreenPage(close: (() -> Unit)? = null) {
                     close?.invoke()
                 }
             }
-            if (state.replay) {
+            if (state.replay && (close != null || editReplay)) {
                 SectionTitle("高能回放", "待命中")
                 AdaptiveColumns {
                     Action("保存回放", Modifier.weight(1f), prominent = true) { context.controlVideo(SAVE_REPLAY) }
@@ -99,8 +107,7 @@ internal fun ScreenPage(close: (() -> Unit)? = null) {
             }
         }
     }
-    val editReplay = if (close == null) replay else state.active
-    if (editReplay && state.replay && close != null) return
+    if (close != null && state.active && state.replay) return
     if (!editReplay && state.active) return
     if (editing && !editReplay) {
         Panel {
@@ -112,10 +119,7 @@ internal fun ScreenPage(close: (() -> Unit)? = null) {
         }
         return
     }
-    if (editReplay && state.replay) Caption("修改将在下次开启回放时生效")
-    androidx.compose.animation.Crossfade(targetState = editReplay, animationSpec = motion(), label = "录制预设") { standby ->
-        RecordingSettings(standby, options, { options.copy(seconds = it).save(context) }, { editing = true })
-    }
+    if (close != null) RecordingSettings(editReplay, options, { options.copy(seconds = it).save(context) }, { editing = true })
     if (editReplay && !state.replay) {
         Action("开启高能回放", Modifier.fillMaxWidth(), prominent = true) {
             context.startActivity(Intent(context, ReplayConsent::class.java))
@@ -129,6 +133,7 @@ internal fun ScreenPage(close: (() -> Unit)? = null) {
             } else permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
         }
     }
+    if (editReplay && close == null) RecentReplays(history)
 }
 
 @Composable
@@ -165,20 +170,34 @@ private fun RecordingSettings(replay: Boolean, movie: ScreenOptions, limit: (Lon
     }
 }
 
-// Notification-only consent host. Never compose the normal recording editor.
+// A single translucent host for tile, notification, automatic and in-app consent.
 class ReplayConsent : ComponentActivity() {
     private val projection = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val grant = result.data
-        if (result.resultCode == Activity.RESULT_OK && grant != null && videoState.value.phase == Phase.Idle) {
+        val target = intent.getStringExtra(AUTO_GAME)
+        if (target != null && !validTarget(target)) return@registerForActivityResult finish()
+        if (videoState.value.active && !videoState.value.replay) {
+            startService(Intent(this, ScreenService::class.java).setAction(START_REPLAY).putExtra(AUTO_GAME, target).apply {
+                if (target == null) removeExtra(AUTO_GAME)
+            })
+        } else if (result.resultCode == Activity.RESULT_OK && grant != null && videoState.value.phase == Phase.Idle) {
             runCatching {
                 startForegroundService(Intent(this, ScreenService::class.java)
-                    .setAction(START_REPLAY).putExtra("projection", grant))
+                    .setAction(START_REPLAY).putExtra("projection", grant).apply {
+                        if (target != null) putExtra(AUTO_GAME, target)
+                    })
             }.onFailure { Toast.makeText(this, "系统拒绝启动回放", Toast.LENGTH_SHORT).show() }
         }
         finish()
     }
 
+    private fun validTarget(pkg: String) = ReplaySettings.read(this).let { it.enabled && pkg in it.games }
+
     private fun consent() {
+        if (videoState.value.phase != Phase.Idle) {
+            if (videoState.value.active && !videoState.value.replay) controlVideo(START_REPLAY)
+            return finish()
+        }
         runCatching {
             projection.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
         }.onFailure {
@@ -187,13 +206,19 @@ class ReplayConsent : ComponentActivity() {
         }
     }
 
-    private val audio = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) Toast.makeText(this, "未授权内录，仅录制画面", Toast.LENGTH_SHORT).show()
+    private val audio = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted[Manifest.permission.RECORD_AUDIO] != true) Toast.makeText(this, "未授权内录，仅录制画面", Toast.LENGTH_SHORT).show()
         consent()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val target = intent.getStringExtra(AUTO_GAME)
+        if (target != null && savedInstanceState == null &&
+            (!validTarget(target) || target != ReplaySettings.pending ||
+                getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked)) return finish()
+        ReplaySettings.pending = null
+        getSystemService(android.app.NotificationManager::class.java).cancel(REQUEST_ID)
         if (needsUsageAccess()) {
             Toast.makeText(this, "请允许使用情况访问以识别前台游戏，再开启回放", Toast.LENGTH_LONG).show()
             runCatching { startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS,
@@ -203,7 +228,7 @@ class ReplayConsent : ComponentActivity() {
             if (!videoState.value.replay) controlVideo(START_REPLAY)
             finish()
         } else if (videoState.value.phase != Phase.Idle) finish()
-        else if (savedInstanceState == null) audio.launch(Manifest.permission.RECORD_AUDIO)
+        else if (savedInstanceState == null) audio.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
     }
 }
 

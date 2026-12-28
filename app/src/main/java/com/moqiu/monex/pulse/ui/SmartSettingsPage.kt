@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.moqiu.monex.pulse.monitor.*
+import com.moqiu.monex.pulse.recording.isReplayGame
 import io.github.neoruaa.glasmio.preference.GlasmioPreferenceEntry
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
@@ -20,7 +21,7 @@ import kotlinx.coroutines.withContext
 import java.text.Collator
 
 @Composable
-private fun SmartSwitch(title: String, glyph: Glyph, checked: Boolean, toggle: () -> Unit) {
+internal fun SmartSwitch(title: String, glyph: Glyph, checked: Boolean, toggle: () -> Unit) {
     GlasmioPreferenceEntry(
         title = { Txt(title) },
         icon = { Icon(glyph, Modifier.size(Rhythm.icon), palette.link) },
@@ -141,9 +142,9 @@ private fun SmartDuration(title: String, limit: Boolean, initial: Long?, dismiss
     }
 }
 
-private data class SmartApp(val pkg: String, val label: String, val system: Boolean)
+internal data class SmartApp(val pkg: String, val label: String, val system: Boolean, val game: Boolean = false)
 
-private fun Context.launchableApps(): List<SmartApp> {
+internal fun Context.launchableApps(): List<SmartApp> {
     val home = homePackage()
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     val collator = Collator.getInstance()
@@ -152,7 +153,7 @@ private fun Context.launchableApps(): List<SmartApp> {
             val info = it.activityInfo.applicationInfo
             val pkg = info.packageName
             if (!ForegroundApp(pkg, it.activityInfo.name, null).recordable(packageName, home)) return@mapNotNull null
-            SmartApp(pkg, info.loadLabel(packageManager).toString(), info.flags and ApplicationInfo.FLAG_SYSTEM != 0)
+            SmartApp(pkg, info.loadLabel(packageManager).toString(), info.flags and ApplicationInfo.FLAG_SYSTEM != 0, info.isReplayGame())
         }.sortedWith { a, b -> collator.compare(a.label, b.label) }
 }
 

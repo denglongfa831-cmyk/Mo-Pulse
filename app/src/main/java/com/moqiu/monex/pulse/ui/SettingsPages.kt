@@ -111,6 +111,12 @@ internal fun SettingsPage(
         Action("添加悬浮监视窗", Modifier.fillMaxWidth()) {
             add(OverlayTileService::class.java, overlayTileLabel, R.drawable.ic_tile_windows)
         }
+        Action("添加录屏", Modifier.fillMaxWidth()) {
+            add(com.moqiu.monex.pulse.tiles.ScreenTileService::class.java, "录屏", R.drawable.ic_tile_screen)
+        }
+        Action("添加高能回放", Modifier.fillMaxWidth()) {
+            add(com.moqiu.monex.pulse.tiles.ReplayTileService::class.java, "高能回放", R.drawable.ic_tile_replay)
+        }
         tileResult?.let { Caption(it) }
     }
 }

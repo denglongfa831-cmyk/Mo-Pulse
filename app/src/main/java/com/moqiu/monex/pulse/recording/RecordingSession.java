@@ -1554,9 +1554,9 @@ public class RecordingSession {
 
     private boolean sendingMovie, sendingReplay;
 
-    public void confirmGame() {
+    public void confirmGame(long observedNs) {
         synchronized (muxerIoLock) {
-            if (sendingReplay && replay != null) replay.focus(true);
+            if (sendingReplay && replay != null) replay.focus(true, observedNs);
         }
     }
 
