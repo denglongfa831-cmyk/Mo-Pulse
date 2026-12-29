@@ -13,7 +13,8 @@ import com.moqiu.monex.pulse.display.*
 import com.moqiu.monex.pulse.monitor.*
 import com.moqiu.monex.pulse.permissions.*
 import com.moqiu.monex.pulse.recording.*
-import io.github.neoruaa.glasmio.ui.GlasmioListRow
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.Alignment
 import kotlinx.coroutines.*
 
 @Composable
@@ -170,14 +171,18 @@ internal fun ProfilesPage(verified: Boolean, size: Boolean, rate: Boolean) {
         if (rows.isEmpty()) Caption(if (adding || query.isNotBlank()) "没有匹配的应用" else "选择「添加游戏」创建独立配置",Modifier.padding(Rhythm.inset))
         rows.take(count).forEachIndexed { i, app ->
             val detail = profiles[app.pkg]?.summary() ?: app.pkg
-            GlasmioListRow(titleContent = {
-                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            if (i > 0) DisplayDivider(Modifier.padding(start = 58.dp))
+            Row(Modifier.fillMaxWidth().clickable { editing = app.pkg }
+                .padding(horizontal = Rhythm.inset, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                RecordedAppIcon(app.pkg, 32.dp)
+                Column(Modifier.weight(1f)) {
                     Txt(app.label, Type.Label, maxLines = 2)
                     Txt(if (active == app.pkg) "当前游戏 · $detail" else detail,
                         Type.Detail, color = palette.muted, maxLines = if (adding) 1 else 2)
                 }
-            }, leading = { RecordedAppIcon(app.pkg,32.dp) },
-                onClick = { editing = app.pkg },showTopSeparator = i > 0)
+                Icon(Glyph.Arrow, Modifier.size(16.dp), palette.muted)
+            }
         }
         if (rows.size > count) ReportTextButton("显示更多",Modifier.fillMaxWidth()) { count += 20 }
     }
@@ -203,7 +208,7 @@ private fun ProfileEditor(title: String, pkg: String, saved: GameProfile?, verif
     val valid = (dpi.isEmpty() || dpi.toIntOrNull()?.validDensity() == true) &&
         (fps.isEmpty() || (fps.toIntOrNull() ?: 0) in 15..480)
     val rates = remember { eligibleRates(readDefaultPanel(context)) }
-    ReportDialog(title,close) {
+    ReportDialog(title,close,compact = true) {
         if (verified && (size || rate && rates.size > 1)) Module("显示设置") {
             if (rate && rates.size > 1) GameChoice("刷新率",rates,p.hz,{ it.toDouble().number(1)+" Hz" }) { encoded = p.copy(hz = it).encode() }
             if (size) {
@@ -243,8 +248,8 @@ private fun <T> GameChoice(label: String, choices: List<T>, selected: T?, text: 
         if (labels.size <= 3 && maxWidth >= 255.dp * scale) {
             ReportTabs(labels, selection) { set(choices.getOrNull(it - 1)) }
         } else {
-            val cols = if (maxWidth >= 314.dp * scale && labels.size % 3 == 0) 3 else 2
-            AdaptiveColumns(columns = cols, minCell = 96.dp) {
+            val cols = if (maxWidth >= 302.dp * scale && labels.size % 3 == 0) 3 else 2
+            AdaptiveColumns(columns = cols, minCell = 94.dp) {
                 labels.forEachIndexed { index, title ->
                     ReportTextButton(title, Modifier.weight(1f), emphasized = index == selection) {
                         set(choices.getOrNull(index - 1))
