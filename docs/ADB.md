@@ -1,6 +1,6 @@
 # MoPulse 本机无线调试
 
-本次权限管理重构基于 Mo-Pulse 默认分支 5da70170e8179ccb0f25aece18bbf79757b67958。仅交付源码。
+2.2.3 按实测 UID 和实际可用数据源开放功能。直接 Root 与 Root 版 Shizuku 归入 Root 列，普通版 Shizuku 与无线调试归入 ADB 列。入口名称不决定权限。
 
 ## 首次授权
 
@@ -18,8 +18,16 @@
 | 分辨率、DPI、预设、自动匹配、方案及恢复 | UID 0 看门狗 | UID 2000 独立看门狗通过后 | 不写入 |
 | 原生刷新率档位与默认恢复 | 保留原五字段与 1035 路径 | 检查 Shell 权限，写入并回读 system 最小值、峰值，核对物理模式 | 只读 |
 | FPS、电流、电压、温度、功耗和曲线 | 依数据源 | 依数据源 | 无专业采样 |
-| 自定义时长、历史报告、对比及导出 | 专业模式 | 专业模式 | 不开放 |
-| 悬浮及顶部迷你监视窗、通知控制、磁贴 | 授权及系统检查 | 需活动连接和系统检查 | 不开放 |
+| 录屏、回放、视频库、录制磁贴、独立画质 | 屏幕共享授权 | 屏幕共享授权 | 屏幕共享授权，自动识别另需使用情况访问 |
+| CPU 总负载、核心负载、频率、在线状态 | 按可读节点 | 按可读节点 | 无专业采样 |
+| GPU 基础型号及频率 | 可读时 | 低开销节点可读时 | 无专业采样 |
+| GPU 负载与 CPU、GPU 温度 | 按可靠节点 | 关闭探测 | 关闭探测 |
+| 系统内存、应用 PSS | 按数据源 | 按数据源 | 无专业采样 |
+| 游戏显示配置、智能记录与自动监视窗 | 需相应授权 | 需相应授权 | 不修改显示 |
+| 每瓦帧率、每帧能耗、续航预测 | 同步有效样本 | 同步有效样本 | 无专业采样 |
+| 自定义时长、流畅度与异常分析 | 按有效样本 | 不要求 GPU | 无专业采样 |
+| 历史报告、对比及导出 | 按原记录 | 按原记录 | 保留历史数据 |
+| 悬浮监视窗、监测通知和监测磁贴 | 授权及系统检查 | 需活动连接和系统检查 | 不开放 |
 
 ## 实现与安全
 
@@ -28,15 +36,17 @@
 - 分辨率和 DPI 使用同一经过测试的事务协议，Root 目录保持不变。Shell 仅用 /data/local/tmp/mopulse-display-shell，检查所有者和 0700 权限，拒绝链接与不明确的原始快照。使用 setsid、忽略挂断信号和脱离标准输入输出的工作进程。先备份实际覆盖值，核验 PID、会话、启动时刻和开机标识，写入前同步，再写入并回读。未确认时工作进程自行回退。若系统同时杀掉看门狗或整机重启，无法保证即时回退，应恢复原模式授权，打开显示安全页核查日志并重试。存在未完成事务时勿清除应用数据。
 - 刷新率策略与 15 秒事务分离。ADB 不调用 SurfaceFlinger 1035。可选档位来自当前物理尺寸的 Display.Mode。点选后在后台校验权限并备份，按预期值比较后修改，回读两字段。仅在当前分辨率、SurfaceFlinger 活动模式和系统报告频率吻合时确认当前物理档位。这不能证明游戏 FPS 或持续全局锁定。切换特权模式前请用原模式恢复系统默认。ADB 恢复保留已被外部改动的字段。
 - 监测沿用前台应用和图层归属、SurfaceFlinger latency、TimeStats 增量、Perfetto FrameTimeline、适用时的 HWUI FrameStats。电池采集复用 BatteryManager、系统广播、可读的 power_supply 节点和电荷计数。缺失样本不进入统计。应用历史与方案没有执行破坏性迁移。
-- Glasmio 0.1.6 的调用关系见 [GLASMIO.md](GLASMIO.md)。未改主题、采样、折射、动画或本地 Maven 包。
+- Glasmio 0.1.7 的调用关系见 [GLASMIO.md](GLASMIO.md)。未改主题、采样、折射、动画或本地 Maven 包。
 
 ## 依赖与再分发
 
-直接引入 libadb-android 3.1.1（选 Apache-2.0，保留 BSD、MIT 等声明）和 Conscrypt Android 2.5.3（Apache-2.0）。传递引入 bcprov-jdk15to18 1.81（Bouncy Castle License）和 spake2-android 2.2.1（LGPL-3.0）。均未修改。项目详情、许可证和 NOTICE 见 app/src/main/assets/opensource。未引入 Shizuku。
+直接引入 libadb-android 3.1.1（选 Apache-2.0，保留 BSD、MIT 等声明）和 Conscrypt Android 2.5.3（Apache-2.0）。传递引入 bcprov-jdk15to18 1.81（Bouncy Castle License）和 spake2-android 2.2.1（LGPL-3.0）。均未修改。项目详情、许可证和 NOTICE 见 app/src/main/assets/opensource。Shizuku API 与 Provider 使用 13.1.5。
 
 SPAKE2 对应源码为 [spake2-java 2.2.1](https://github.com/MuntashirAkon/spake2-java/tree/2.2.1) 及其 [spake2-c 子模块](https://github.com/MuntashirAkon/spake2-c/tree/0d15933e5ba3e662cb01245a7ac0dc9fca3eac31)。允许为调试修改版库进行逆向工程。可递归获取对应源码，在本地构建修改后的 Android 库，替换传递依赖并更新锁文件后用本项目源码重新链接。若后续分发二进制，请同步提供相应库源码、重新链接所需材料及 LGPL/GPL 文本。
 
-## 非 APK 验证与设备验收
+## 早期无线调试版的验证记录
+
+当前版本见 [2.2.3 验证报告](RELEASE-2.2.3.md)。
 
 容器没有 Android 真机。Gradle Wrapper 下载连接受阻，改用独立 Kotlin 2.4.10、Compose 编译插件、Android 17 的 Robolectric android-all 及锁定的编译依赖，使用临时 R 和 BuildConfig 常量替代构建生成类。主源码和测试源码通过独立编译，JUnit 4.13.2 共 77 项测试通过。此检查不覆盖 AGP 资源合并、签名、R8 或安装。未构建 APK。
 

@@ -1,0 +1,13 @@
+// ./gradlew -I tools/verify-monitoring.gradle :app:verifyMonitoring
+// Exercise the four identities on an accelerated one-hour sample sequence.
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.project(':app')
+    def tests = app.tasks.named("testDebugUnitTest").get()
+    app.tasks.register("verifyMonitoring", JavaExec) {
+        dependsOn tests
+        classpath = tests.classpath
+        maxHeapSize = "128m"
+        enableAssertions = true
+        mainClass = app.rootProject.file("tools/MonitoringCheck.java").absolutePath
+    }
+}
