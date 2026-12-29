@@ -11,9 +11,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 // Keep both existing stores. Only the verified owner may extend or restore a receipt.
-internal class RatePolicy(private val context: Context, private val owner: ExecutionIdentity) {
+internal class RatePolicy(private val context: Context, private val owner: ExecutionIdentity, game: Boolean = false) {
     private val adb = owner != ExecutionIdentity.Su
-    private val prefs = context.getSharedPreferences(if (adb) "adb_refresh_policy" else "simple_refresh_lock", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(if (game) "game_rate_${owner.name}" else if (adb) "adb_refresh_policy" else "simple_refresh_lock", Context.MODE_PRIVATE)
     private val key = if (adb) "original" else "backup"
     val receipt get() = prefs.contains(key)
     private val savedOwner get() = prefs.getString("owner", null)

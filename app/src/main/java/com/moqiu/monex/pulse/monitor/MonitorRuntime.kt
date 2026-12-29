@@ -22,6 +22,10 @@ internal data class MonitorState(
     val frames: FramePulse = FramePulse(),
     val power: PowerReading = PowerReading(),
     val message: String? = null,
+    val hardware: Hardware? = null,
+    val efficiency: Efficiency? = null,
+    val hours: Double? = null,
+    val peakPss: Double? = null,
     val refreshHz: Float? = null,
 ) { val running get() = id != null }
 
@@ -55,6 +59,8 @@ internal data class MonitorSample(
     val voltageAtNs: Long? = null,
     val temperatureAtNs: Long? = null,
     val powerAtNs: Long? = null,
+    val hardware: Hardware? = null,
+    val perWatt: Double? = null,
     val powerStartNs: Long? = null,
 )
 
@@ -145,7 +151,7 @@ internal object MonitorRuntime : PerformanceMonitor {
         val prefs = OverlayPreferences.get(context)
         if (!prefs.resumeWanted || state.value.running || state.value.initializing) return
         val windows = Settings.canDrawOverlays(context) && prefs.state.value.values.any(HudProfile::visible)
-        if (windows || SmartPreferences.get(context).state.value.watching) requestStart(context, smartOnly = !windows)
+        if (windows || SmartPreferences.get(context).effective.value.watching) requestStart(context, smartOnly = !windows)
     }
 }
 

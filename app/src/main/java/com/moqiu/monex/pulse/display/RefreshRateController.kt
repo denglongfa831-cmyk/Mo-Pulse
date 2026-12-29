@@ -85,7 +85,9 @@ internal class RefreshRateController(
 
     fun checkOutside() = refresh()
 
+    var gameWriting = false
     private fun blockedReason(owner: ExecutionIdentity) = when {
+        gameWriting -> "正在应用游戏设置"
         identity() != owner || observedOwner != owner -> "授权身份已改变，请重新验证"
         !state.value.writable -> "等待验证系统策略能力"
         owner != ExecutionIdentity.Su && rootPolicy.receipt -> "请先在 Root 模式恢复系统默认"

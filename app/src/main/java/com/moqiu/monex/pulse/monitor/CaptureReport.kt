@@ -55,6 +55,8 @@ internal data class ReportMetric(val label: String, val value: Double?, val unit
 
 internal data class CaptureReport(
     val capture: CaptureDetail, val environment: CaptureEnvironment, val frameCount: Long, val powerSeconds: Double,
+    val score: SmoothScore? = null, val incidents: List<Incident> = emptyList(),
+    val peakMemory: Double? = null,
     val bands: List<SamplingBand> = emptyList(), val isolated: Boolean = false,
     val frames: List<ReportMetric>, val power: List<ReportMetric>, val temperature: List<ReportMetric>,
 ) {
@@ -159,31 +161,13 @@ internal fun CaptureStorage.report(id: String, plots: Boolean, raw: Boolean = fa
         SELECT presented_elapsed_ns,span FROM intervals
         WHERE $filter AND capture=? AND presented_elapsed_ns IS NOT NULL ORDER BY presented_elapsed_ns
     """.trimIndent(), args).use { row ->
-        var index = 0
-        var frameJoules = 0.0
-        var count = 0L
-        var precedingEnd = started
+        val aligned = AlignedFrames(segments)
         while (row.moveToNext()) {
             val to = row.getLong(0)
             val from = to - (row.getDouble(1) * 1_000_000).toLong()
-            if (to > end || from < started || to <= precedingEnd || from < precedingEnd - 500) continue
-            while (index < segments.size && segments[index].end <= from) index++
-            // Count one frame only when its entire observed interval has valid power on the same timebase.
-            var cursor = from
-            var joules = 0.0
-            var part = index
-            while (cursor < to && part < segments.size) {
-                val segment = segments[part]
-                if (segment.start > cursor) break
-                val until = minOf(to, segment.end)
-                joules += segment.joules(cursor, until)
-                cursor = until
-                part++
-            }
-            if (cursor == to) { frameJoules += joules; count++ }
-            precedingEnd = to
+            if (from >= started && to <= end) aligned.accept(from,to)
         }
-        if (count > 0) 1000 * frameJoules / count else null
+        aligned.result()
     }
     fun edge(latest: Boolean): Double? {
         val direction = if (latest) "DESC" else "ASC"
@@ -200,12 +184,23 @@ internal fun CaptureStorage.report(id: String, plots: Boolean, raw: Boolean = fa
     val lastTemp = edge(true)
     val coveredFrameSeconds = total.millis?.div(1000.0)?.takeIf { it > 0 }
     val energyWh = energy.takeIf { powerSeconds > 0 }?.div(3600)
+    val target = db.rawQuery("SELECT target_fps FROM captures WHERE id=?",args).use {
+        if (it.moveToFirst()) it.intValue(0) else null
+    }
+    val lowOne = low(.01,100)
+    val duration = info.item.durationMs/1000.0
+    val covered = coveredFrameSeconds ?: 0.0
+    val score = if (isolated && info.validTemperature >= 5 && info.validFps >= 15 && total.count >= 300)
+        smoothScore(target,covered,covered/duration,info.item.averageFps,fpsDeviation,lowOne,total.stutters,info.temperaturePeak)
+        else null
     return CaptureReport(info, env, total.count, powerSeconds, bands = timeline.bands(started, end), isolated = isolated,
+        score = score, peakMemory = info.points.maxOfOrNull { it.hardware?.pss ?: 0.0 }?.takeIf { it > 0 },
+        incidents = if (!raw) incidents(info.points,target,info.item.averageFps,variance[2]) else emptyList(),
         frames = listOf(
             ReportMetric("平均 FPS", info.item.averageFps, "FPS"),
             ReportMetric("最高 FPS", info.maxFps, "FPS"),
             ReportMetric("最低 FPS", info.minFps, "FPS"),
-            ReportMetric("1% Low", low(.01, 100), "FPS"),
+            ReportMetric("1% Low", lowOne, "FPS"),
             ReportMetric("0.1% Low", low(.001, 1000), "FPS"),
             ReportMetric("平均帧时间", total.average, "ms"),
             ReportMetric("P95 帧时间", percentile(.95), "ms"),
@@ -222,7 +217,8 @@ internal fun CaptureStorage.report(id: String, plots: Boolean, raw: Boolean = fa
             ReportMetric("累计能耗", energyWh, "Wh", 4),
             ReportMetric("累计能耗", energyWh?.times(1000), "mWh"),
             ReportMetric("功耗标准差", deviation(variance[2], variance[5]), "W"),
-            ReportMetric("平均每帧能耗", paired, "mJ/frame"),
+            ReportMetric("平均每帧能耗", paired?.mj, "mJ/帧"),
+            ReportMetric("整机每瓦帧率", paired?.fpsW, "FPS/W"),
         ), temperature = listOf(
             ReportMetric("开始温度", firstTemp, "℃", 1),
             ReportMetric("结束温度", lastTemp, "℃", 1),

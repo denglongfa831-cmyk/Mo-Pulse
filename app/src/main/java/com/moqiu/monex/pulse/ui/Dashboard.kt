@@ -25,7 +25,7 @@ import com.moqiu.monex.pulse.permissions.WorkMode
 @Composable
 internal fun Dashboard(
     identity: DeviceIdentity, battery: StateFlow<BatterySnapshot>, mode: WorkMode, permission: PermissionState, display: StateFlow<DisplaySnapshot>,
-    navigate: (Tab) -> Unit, windows: () -> Unit,
+    games: () -> Unit, navigate: (Tab) -> Unit, windows: () -> Unit,
     onPermission: () -> Unit, onRecovery: (() -> Unit)?,
 ) {
     val professional = permission.verified(mode)
@@ -52,6 +52,7 @@ internal fun Dashboard(
             }
             Icon(Glyph.Arrow, Modifier.size(16.dp), palette.muted)
         }
+        PreferenceRow(Glyph.Layers,"游戏配置",separator = false, onClick = games)
         DisplayGroupRow("设备详情", Glyph.Info, expanded = details) { details = !details }
         if (details) Column(Modifier.padding(horizontal = Rhythm.inset), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             InfoRow("API 等级", identity.api.toString())

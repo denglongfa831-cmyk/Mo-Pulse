@@ -12,8 +12,8 @@ android {
         applicationId = "com.moqiu.monex.pulse"
         minSdk = 33
         targetSdk = 37
-        versionCode = 226
-        versionName = "2.2.2"
+        versionCode = 227
+        versionName = "2.2.3"
     }
 
     buildFeatures {

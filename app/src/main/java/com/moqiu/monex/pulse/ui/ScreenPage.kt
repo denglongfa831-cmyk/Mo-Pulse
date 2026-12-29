@@ -322,7 +322,7 @@ class ReplayConsent : ComponentActivity() {
         finish()
     }
 
-    private fun validTarget(pkg: String) = ReplaySettings.read(this).let { it.enabled && pkg in it.games }
+    private fun validTarget(pkg: String) = GameProfiles.replay(this).let { it.enabled && pkg in it.games }
 
     private fun consent() {
         if (videoState.value.phase != Phase.Idle) {

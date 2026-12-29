@@ -32,6 +32,7 @@ internal data class CapturePoint(
     val frameAttempt: Boolean, val powerAttempt: Boolean, val breakFrames: Boolean,
     val layer: String?, val direction: String?, val current: Double? = null, val voltage: Double? = null,
     val currentSeconds: Double? = null, val voltageSeconds: Double? = null,
+    val hardware: Hardware? = null,
     val temperatureSeconds: Double? = null, val wattSeconds: Double? = null,
 )
 
@@ -143,7 +144,7 @@ internal object CaptureRecorder {
             automation = prefs.recordingPolicy()
             automationOwner = owner
         }
-        val settings = prefs.state.value
+        val settings = prefs.effective.value
         val action = automation.decide(settings, current, at, foreground)
         if (action.finish) finish(false)
         val app = action.start ?: return@withContext
@@ -322,7 +323,7 @@ internal object CaptureRecorder {
     }
 }
 
-internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "monitor-captures.db", null, 5) {
+internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "monitor-captures.db", null, 6) {
     private var timeline = SamplingTimeline()
 
     fun mark(id: String, mark: SamplingMark) {
@@ -395,6 +396,12 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
         reportMigration.forEach(db::execSQL)
         samplingSchema(db)
         isolationSchema(db)
+        hardwareSchema(db)
+    }
+
+    private fun hardwareSchema(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE readings ADD COLUMN hardware TEXT")
+        db.execSQL("ALTER TABLE captures ADD COLUMN target_fps INTEGER")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -402,6 +409,7 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
         if (oldVersion < 3) reportMigration.forEach(db::execSQL)
         if (oldVersion < 4) samplingSchema(db)
         if (oldVersion < 5) isolationSchema(db)
+        if (oldVersion < 6) hardwareSchema(db)
     }
 
     fun recover() {
@@ -413,6 +421,7 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
 
     fun pin(id: String, target: String, label: String?) {
         val values = ContentValues().apply {
+            put("target_fps", com.moqiu.monex.pulse.recording.GameProfiles.all.value[target]?.target)
             put("package_name", target)
             put("label", label)
         }
@@ -447,6 +456,9 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
         try {
             touch(id, duration)
             val row = ContentValues(32).apply {
+                sample.hardware?.takeIf { target != null && it.pkg == target && timeline.mask(it.at, sample.elapsedNs + 1) == 0 }?.let {
+                    put("hardware", it.encode())
+                }
                 put("battery_mask", filter.batteryMask)
                 put("power_start_ns", sample.powerStartNs)
                 if (filter.frameMask != 0) {
@@ -585,7 +597,8 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
           (SELECT MIN(span) FROM intervals i WHERE ${frameFilter(raw)} AND i.capture=r.capture AND i.elapsed=r.elapsed),
           (SELECT MAX(span) FROM intervals i WHERE ${frameFilter(raw)} AND i.capture=r.capture AND i.elapsed=r.elapsed),
           r.frame_attempt,r.power_attempt,(r.frame_gap OR r.masked),r.layer,r.direction,r.current_ma,r.voltage_v,
-          r.current_at_ns,r.voltage_at_ns,r.temperature_at_ns,r.power_at_ns
+          r.current_at_ns,r.voltage_at_ns,r.temperature_at_ns,r.power_at_ns,
+          (SELECT hardware FROM readings v WHERE v.capture=r.capture AND v.elapsed=r.elapsed)
         FROM capture_stats r WHERE r.capture=? ORDER BY r.elapsed
     """.trimIndent(), arrayOf(header.item.id)).use { c ->
         buildList {
@@ -596,7 +609,7 @@ internal class CaptureStorage(context: Context) : SQLiteOpenHelper(context, "mon
                 add(CapturePoint(t, c.doubleOrNull(1), c.doubleOrNull(2), c.doubleOrNull(3), c.doubleOrNull(4),
                     c.doubleOrNull(5), c.doubleOrNull(6), c.getInt(7) != 0, c.getInt(8) != 0, c.getInt(9) != 0,
                     c.getString(10), c.getString(11), c.doubleOrNull(12), c.doubleOrNull(13),
-                    stamp(14), stamp(15), stamp(16), stamp(17)))
+                    stamp(14), stamp(15), decodeHardware(c.getString(18)), stamp(16), stamp(17)))
             }
         }
     }

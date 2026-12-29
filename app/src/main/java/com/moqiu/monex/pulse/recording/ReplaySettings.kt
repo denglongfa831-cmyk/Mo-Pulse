@@ -34,7 +34,7 @@ internal object ReplaySettings {
     }
 
     fun sync(context: Context, force: Boolean = false) {
-        val watch = read(context).watching && !context.needsUsageAccess()
+        val watch = GameProfiles.replay(context).watching && !context.needsUsageAccess()
         if (!watch && !force) return
         runCatching {
             val intent = Intent(context, ScreenService::class.java).setAction(SYNC_GAMES)

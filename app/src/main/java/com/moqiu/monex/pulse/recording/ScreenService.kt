@@ -130,6 +130,7 @@ class ScreenService : Service() {
                     battery = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
                     adjust()
                 } else {
+                    if (!unlocked) GameProfiles.leave(applicationContext)
                     watch?.screenChanged()
                     lastFocus = SystemClock.elapsedRealtimeNanos()
                     pauseGame()
@@ -250,7 +251,7 @@ class ScreenService : Service() {
                 if (target == null || policy.owner != target) pauseGame()
                 if (target == null) return@post
                 if (replay == null) {
-                    if (!stable || !config.watching || ReplaySettings.requesting) return@post
+                    if (!stable || !config.enabled || target !in config.games || ReplaySettings.requesting) return@post
                     if (ReplaySettings.failedRequest == target) {
                         ReplaySettings.failedRequest = null
                         requestConsent(target, launch = false)
@@ -267,6 +268,16 @@ class ScreenService : Service() {
                 queue.removeCallbacks(expire)
                 if (policy.resume(target)) {
                     // Detach both format generations and reset the keyframe clock before switching games.
+                    if (!movie && GameProfiles.all.value.isNotEmpty()) {
+                        val options = GameProfiles.options(this,true,target)
+                        try {
+                            session?.preferMovie(encoderSettings(options))
+                            replayFps = options.target.fps
+                        } catch (_: Exception) {
+                            closeReplay("切换游戏画质失败，请重新开启回放")
+                            return@post
+                        }
+                    }
                     val replacement = ReplayOutput(this, checkNotNull(replay).seconds)
                     session?.setReplay(replacement)
                     replay = replacement
@@ -305,7 +316,7 @@ class ScreenService : Service() {
         val open = PendingIntent.getActivity(this, WATCH_ID, Intent(this, com.moqiu.monex.pulse.MainActivity::class.java)
             .setAction("replay.settings"), PendingIntent.FLAG_IMMUTABLE)
         val notice = Notification.Builder(this, WATCH_CHANNEL).setSmallIcon(R.drawable.ic_tile_replay)
-            .setContentTitle("高能回放").setContentText("等待游戏").setOngoing(true)
+            .setContentTitle("MoPulse").setContentText("等待游戏").setOngoing(true)
             .setOnlyAlertOnce(true).setShowWhen(false).setContentIntent(open).build()
         if (Build.VERSION.SDK_INT >= 34)
             startForeground(WATCH_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -313,7 +324,7 @@ class ScreenService : Service() {
     }
 
     private fun syncGames(startId: Int) {
-        val settings = ReplaySettings.read(this).let { if (needsUsageAccess()) ReplayConfig() else it }
+        val settings = GameProfiles.replay(this).let { if (needsUsageAccess()) ReplayConfig() else it }
         if (!begun) {
             if (settings.watching) waiting() else stopSelf(startId)
         }
@@ -332,7 +343,7 @@ class ScreenService : Service() {
 
     private fun createReplay(): ReplayOutput {
         ReplayOutput.recover(this)
-        val options = ScreenOptions.read(this, true)
+        val options = GameProfiles.options(this, true)
         replayFps = options.target.fps
         return ReplayOutput(this, options.seconds)
     }
@@ -361,7 +372,7 @@ class ScreenService : Service() {
                 if (!begun) stopSelf(startId)
                 return START_NOT_STICKY
             }
-            return if (ReplaySettings.read(this).watching) START_STICKY else START_NOT_STICKY
+            return if (GameProfiles.replay(this).watching) START_STICKY else START_NOT_STICKY
         }
         val grant = intent.getParcelableExtra("projection", Intent::class.java)
         if (!begun && grant != null) {
@@ -374,10 +385,10 @@ class ScreenService : Service() {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
                 notifications.cancel(WATCH_ID)
                 val standby = intent.action == START_REPLAY
-                val options = ScreenOptions.read(this, standby)
+                val options = GameProfiles.options(this, standby, intent.getStringExtra(AUTO_GAME) ?: GameProfiles.active.value)
                 val encoding = encoderSettings(options)
                 queue.post {
-                    config = ReplaySettings.read(this)
+                    config = GameProfiles.replay(this)
                     val requested = intent.getStringExtra(AUTO_GAME)
                     autoSession = standby && requested != null
                     if (standby && requested != null) {
@@ -405,7 +416,7 @@ class ScreenService : Service() {
                 START_REPLAY -> return@post attachReplay(intent.hasExtra(AUTO_GAME))
                 STOP_REPLAY -> return@post closeReplay()
                 START_VIDEO -> if (!movie) {
-                    val options = ScreenOptions.read(this)
+                    val options = GameProfiles.options(this)
                     try { current.preferMovie(encoderSettings(options)) } catch (_: Exception) {
                         return@post end("无法切换录屏画质，请重新授权")
                     }
@@ -425,7 +436,7 @@ class ScreenService : Service() {
             }
             refresh()
         }
-        return if (ReplaySettings.read(this).watching) START_STICKY else START_NOT_STICKY
+        return if (GameProfiles.replay(this).watching) START_STICKY else START_NOT_STICKY
     }
 
     private fun begin(data: Intent, encoding: EncoderSettings) {
@@ -501,7 +512,7 @@ class ScreenService : Service() {
         if (replay == null) end(text) else {
             message(text)
             try {
-                current.preferMovie(encoderSettings(ScreenOptions.read(this, true)))
+                current.preferMovie(encoderSettings(GameProfiles.options(this, true)))
                 refresh()
             } catch (_: Exception) { end("无法恢复回放画质，请重新开启") }
         }
@@ -531,7 +542,7 @@ class ScreenService : Service() {
     private fun finish(message: String) {
         if (!begun) return
         if (message.isNotBlank()) Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-        if (ReplaySettings.read(this).watching && !needsUsageAccess()) {
+        if (GameProfiles.replay(this).watching && !needsUsageAccess()) {
             begun = false
             videoState.value = VideoState()
             waiting()
@@ -556,6 +567,7 @@ class ScreenService : Service() {
     }
 
     override fun onDestroy() {
+        GameProfiles.leave(applicationContext)
         unregisterReceiver(events)
         power.removeThermalStatusListener(thermal)
         queue.post { stopWatching(); session?.stop(); session = null; currentReplay = null }

@@ -19,6 +19,9 @@ internal class SmartPreferences private constructor(context: Context) {
         limitSeconds = store.getLong("limit", 0).takeIf { it in 1L..599999L },
     ))
     val state = mutable.asStateFlow()
+    init { com.moqiu.monex.pulse.recording.GameProfiles.load(context) }
+    val effective = MutableStateFlow(com.moqiu.monex.pulse.recording.GameProfiles.effective(mutable.value))
+    fun refresh() { effective.value = com.moqiu.monex.pulse.recording.GameProfiles.effective(mutable.value) }
 
     // A sticky service restart must not undo a manual stop or a completed time limit.
     fun recordingPolicy() = SmartRecording(store.getString("blocked", null)) {
@@ -35,6 +38,7 @@ internal class SmartPreferences private constructor(context: Context) {
             .putBoolean("save", next.saveOnExit).putLong("delay", next.delaySeconds)
             .putLong("limit", next.limitSeconds ?: 0).apply()
         mutable.value = next
+        refresh()
     }
 
     companion object {

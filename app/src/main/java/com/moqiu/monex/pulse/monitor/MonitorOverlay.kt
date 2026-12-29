@@ -37,7 +37,11 @@ internal class HudWindows(private val context: Context, private val prefs: Overl
 
     fun reconcile(state: MonitorState, chart: List<MonitorSample>, capture: CaptureState, suppressed: Boolean, force: Boolean) {
         val permission = Settings.canDrawOverlays(context)
-        val profiles = prefs.state.value
+        val game = com.moqiu.monex.pulse.recording.GameProfiles.run { all.value[active.value] }
+        val saved = prefs.state.value
+        val profiles = if (game?.hud == true && saved.values.none(HudProfile::visible))
+            saved + (HudPreset.Numbers to saved.getValue(HudPreset.Numbers).copy(enabled = true, hidden = false))
+        else saved
         if (windows.isEmpty() && (!state.running || !permission || suppressed || profiles.values.none(HudProfile::visible))) {
             val current = MonitorRuntime.windows.value
             if (current.allowed != permission || current.suppressed != suppressed || current.mounted.isNotEmpty()) {
@@ -46,6 +50,8 @@ internal class HudWindows(private val context: Context, private val prefs: Overl
             return
         }
         val desired = if (state.running && permission && !suppressed) profiles.filterValues(HudProfile::visible)
+            .mapValues { (_, profile) -> profile.copy(options = profile.options.adapted()) }
+            .filterValues { it.options.enabled.isNotEmpty() || it.options.charts.isNotEmpty() || it.options.recordControl }
             else emptyMap()
         val removed = windows.filterKeys { it !in desired }.keys.toList()
         removed.forEach { id -> if (windows[id]?.close() != false) windows.remove(id) }

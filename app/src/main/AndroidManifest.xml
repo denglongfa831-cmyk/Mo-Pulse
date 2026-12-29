@@ -31,6 +31,7 @@
         android:hardwareAccelerated="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.Pulse">
+        <receiver android:name=".display.GameDecision" android:exported="false" />
         <receiver android:name=".recording.ReplayBoot" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

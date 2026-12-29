@@ -128,6 +128,7 @@ internal fun OverlayCenter(onEdit: (HudPreset) -> Unit) {
     val groups = listOf(
         "状态栏" to listOf(HudPreset.Mini),
         "实时读数" to listOf(HudPreset.Fps, HudPreset.Power, HudPreset.Numbers, HudPreset.Vertical),
+        "硬件" to listOf(HudPreset.Hardware,HudPreset.Pro),
         "趋势与记录" to listOf(HudPreset.Trends, HudPreset.Pacing, HudPreset.Recorder, HudPreset.Custom),
     )
     groups.forEach { (title, presets) ->
@@ -200,7 +201,8 @@ internal fun OverlaySettingsPage(id: HudPreset) {
     var reset by rememberSaveable(id) { mutableStateOf(false) }
     var editLandscape by rememberSaveable(id) { mutableStateOf(false) }
     SectionTitle(id.title, if (profiles.getValue(id).enabled) "已启用" else "未启用")
-    HudPreview(id, options, miniatureLandscape = editLandscape)
+    val support by DeviceAbilities.sources.pageState()
+    HudPreview(id, options.adapted(), miniatureLandscape = editLandscape)
     val sections = if (isMini) listOf("指标", "外观", "位置") else listOf("指标", "外观", "曲线", "操作")
     DisplaySegmentedTrack(sections, page.coerceIn(sections.indices), true) { page = it }
     DisplayCard {
@@ -215,6 +217,7 @@ internal fun OverlaySettingsPage(id: HudPreset) {
                     }
                     SectionTitle("显示顺序")
                     options.order.forEachIndexed { index, metric ->
+                        if (support.second[metric.source] in listOf(Support.No, Support.Lost)) return@forEachIndexed
                         key(metric) {
                             if (index != 0) DisplayDivider()
                             OverlayMetricRow(metric, index, options, toggle = {

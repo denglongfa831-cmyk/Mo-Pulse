@@ -7,7 +7,7 @@ internal const val MAX_TRACE_BYTES = 393216
 
 internal enum class MonitorRead(val id: Int) {
     Foreground(1), Layers(2), Present(3), Identity(4), Focus(5), Trace(6), UiFrames(7), Battery(8), Pids(9),
-    PresentBatch(10), TimeStatsStart(11), TimeStats(12), TimeStatsStop(13), VisibleWindows(14), TimeStatsStatus(15);
+    PresentBatch(10), TimeStatsStart(11), TimeStats(12), TimeStatsStop(13), VisibleWindows(14), TimeStatsStatus(15), Hardware(16);
 
     fun arguments(value: String): List<String>? {
         val layers = if (this == PresentBatch) value.split('\n') else emptyList()
@@ -19,9 +19,10 @@ internal enum class MonitorRead(val id: Int) {
             if (layers.size !in 1..4 || layers.any { !validLayerArgument(it) }) return null
         } else if (this == TimeStatsStop) {
             if (!value.matches(Regex("[1-9][0-9]{0,18}"))) return null
-        } else if (value.isNotEmpty()) return null
+        } else if (this != Hardware && value.isNotEmpty()) return null
 
         val command = when (this) {
+            Hardware -> hardwareArguments(value) ?: return null
             Identity -> listOf("/system/bin/id", "-u")
             Foreground -> filtered(
                 "dumpsys -t 2 activity activities",

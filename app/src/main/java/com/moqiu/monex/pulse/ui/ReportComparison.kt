@@ -19,7 +19,7 @@ import kotlin.math.abs
 
 internal val compareMetrics = listOf("平均 FPS", "最高 FPS", "最低 FPS", "1% Low", "0.1% Low",
     "平均帧时间", "帧率波动率", "卡顿次数", "每分钟卡顿", "平均功耗", "峰值功耗", "累计能耗",
-    "平均每帧能耗", "平均温度", "最高温度", "测试温升")
+    "平均每帧能耗", "整机每瓦帧率", "平均温度", "最高温度", "测试温升")
 
 private val summaryMetrics = listOf("平均 FPS", "1% Low", "平均功耗", "最高温度")
 
@@ -51,7 +51,7 @@ internal fun ComparePage(ids: List<String>, close: () -> Unit) {
         }
         val overlay by produceState(emptyMap<ChartMetric, List<PlotSeries>>(), reports) {
             value = withContext(Dispatchers.Default) {
-                listOf(ChartMetric.Fps, ChartMetric.Watts, ChartMetric.Time, ChartMetric.Temperature).associateWith { metric ->
+                ChartMetric.entries.associateWith { metric ->
                     reports.mapIndexedNotNull { index, report ->
                         reportPlot(report, metric).takeIf { points -> points.any { it.value != null } }?.let {
                             PlotSeries(report.item.displayTitle, it, index)

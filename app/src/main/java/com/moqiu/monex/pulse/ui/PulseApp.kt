@@ -56,7 +56,7 @@ internal enum class Tab(val label: String, val icon: SfSymbol) {
 }
 
 private enum class Route(val label: String) {
-    Games("选择游戏"), Replays("全部回放"),
+    Profiles("游戏配置"), Capabilities("设备能力"), Games("选择游戏"), Replays("全部回放"),
     Main(""), Smart("智能记录"), SmartApps("指定应用"), Settings("设置"), Permission("权限管理"), About("关于MoPulse"), License("开源许可证"), Safety("显示安全保护"), Schemes("我的显示方案"), Overlay("悬浮监视窗"), Hud("悬浮监视窗设置"), Glass("液态玻璃效果"), Chart("性能曲线"), MonitorDetails("详细参数"), RecordDetail("性能报告"),
 }
 
@@ -129,6 +129,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
             when (destination) {
                 Route.Main -> return
                 Route.License -> push(Route.About)
+                Route.Capabilities -> push(Route.Permission)
                 Route.Permission -> push(permissionParent)
                 Route.About, Route.Safety -> push(Route.Settings)
                 Route.SmartApps -> push(Route.Smart)
@@ -215,6 +216,7 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                 when (key) {
                                     Tab.Home.name -> Dashboard(
                                         devices.identity, devices.battery, mode, permissions, devices.display,
+                                        games = { route = Route.Profiles },
                                         navigate = { tab = it },
                                         windows = { overlayParent = Route.Main; route = Route.Overlay },
                                         onPermission = { permissionPage(Route.Main) },
@@ -307,10 +309,15 @@ internal fun PulseApp(stored: PulsePreferences, manager: PermissionManager, devi
                                         onToggleScroll = { stored.update { it.copy(reduceGlassOnScroll = !it.reduceGlassOnScroll) } },
                                     )
                                     Route.Safety.name -> DisplaySafetyPage(safety, controls::recover)
-                                    Route.Permission.name -> PermissionPage(mode, permissions, {
+                                    Route.Profiles.name -> ProfilesPage(permissions.verified(mode), safety.capability.canChangeSize, rateState.writable)
+                                    Route.Capabilities.name -> CapabilitiesPage(mode,manager,permissions,safety.capability.canChangeSize,rateState.writable)
+                                    Route.Permission.name -> {
+                                        DisplayCard { PreferenceRow(Glyph.Device,"设备能力",separator = false) { route = Route.Capabilities } }
+                                        PermissionPage(mode, permissions, {
                                         stored.update { pref -> pref.copy(mode = it) }
                                         manager.onResume(it)
                                     }, manager)
+                                    }
                                     Route.About.name -> AboutPage { file ->
                                         if (licenseFile != file) resetScroll(Route.License)
                                         licenseFile = file

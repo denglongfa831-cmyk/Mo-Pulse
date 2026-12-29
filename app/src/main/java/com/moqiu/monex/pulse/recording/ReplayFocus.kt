@@ -42,9 +42,11 @@ internal class GameWatch(private val app: Context, private val report: (String?,
     private fun emitFocus(target: ForegroundApp?, at: Long) {
         val pkg = target?.packageName
         val valid = target != null && target.recordable(app.packageName, home) &&
-            ReplaySettings.state.value.accepts(target.packageName, isGame(target))
+            GameProfiles.replay(app).accepts(target.packageName, isGame(target))
         val obscured = pkg == null || pkg.endsWith(".systemui") || pkg == app.packageName &&
             target?.activity?.endsWith("ReplayConsent") == true
+        GameProfiles.observe(app, pkg, obscured || pkg == app.packageName &&
+            target?.activity?.endsWith("ScreenDialog") == true || pkg?.endsWith(".permissioncontroller") == true, at)
         report(pkg?.takeIf { valid }, obscured, at)
     }
 

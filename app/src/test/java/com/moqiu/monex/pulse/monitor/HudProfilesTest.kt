@@ -4,11 +4,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HudProfilesTest {
-    @Test fun ninePresetsHaveDistinctPracticalDefaults() {
-        assertEquals(9, HudPreset.entries.size)
+    @Test fun elevenPresetsHaveDistinctPracticalDefaults() {
+        assertEquals(11, HudPreset.entries.size)
         val signatures = HudPreset.entries.map { it.defaults() }
             .map { listOf(it.layout, it.visible, it.charts, it.recordControl) }
-        assertEquals(9, signatures.distinct().size)
+        assertEquals(11, signatures.distinct().size)
         assertEquals(setOf(HudChart.Frames, HudChart.Power), HudPreset.Trends.defaults().charts)
         assertEquals(setOf(HudChart.FrameTime), HudPreset.Pacing.defaults().charts)
         assertTrue(HudPreset.Recorder.defaults().recordControl)
@@ -31,8 +31,8 @@ class HudProfilesTest {
         assertEquals(1f to 0f, moved.position(true))
     }
 
-    @Test fun combinedOpacityStaysUnderAndroidLimitThroughNineOverlappingWindows() {
-        for (count in 1..9) {
+    @Test fun combinedOpacityStaysUnderAndroidLimitThroughElevenOverlappingWindows() {
+        for (count in 1..11) {
             val alpha = passThroughOpacity(.8f, count).toDouble()
             val combined = 1.0 - Math.pow(1.0 - alpha, count.toDouble())
             assertTrue("count=$count combined=$combined", combined < .8 && alpha > 0)

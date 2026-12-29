@@ -43,10 +43,12 @@ internal fun RecordDetailPage(id: String, onDeleted: () -> Unit, onCompare: (Str
     val summary = remember(result) {
         listOf(
             result.frames.first { it.label == "平均 FPS" }.copy(label = "平均帧率"),
-            result.power.first { it.label == "平均功耗" },
             result.frames.first { it.label == "1% Low" },
+            result.power.first { it.label == "平均功耗" },
+            result.power.first { it.label == "整机每瓦帧率" },
+            ReportMetric("游戏峰值 PSS",result.peakMemory,"MiB",0),
             result.temperature.first { it.label == "最高温度" }.copy(label = "最高电池温度"),
-        )
+        ).filter { it.value != null }
     }
 
     Row(Modifier.fillMaxWidth().padding(start = 2.dp, top = 2.dp, bottom = 2.dp),
@@ -56,6 +58,7 @@ internal fun RecordDetailPage(id: String, onDeleted: () -> Unit, onCompare: (Str
             Txt(item.displayTitle, Type.Section, maxLines = 2)
             if (item.title.isNotBlank()) Caption(item.label)
             Caption(formattedTime(item.startedAt))
+            result.environment.device?.let { Caption(it) }
         }
         ReportIconButton(Glyph.Star, if (item.favorite) "取消收藏" else "收藏性能记录", selected = item.favorite) {
             scope.launch {
@@ -73,6 +76,13 @@ internal fun RecordDetailPage(id: String, onDeleted: () -> Unit, onCompare: (Str
     DisplayCard {
         Column(Modifier.padding(Rhythm.inset), verticalArrangement = Arrangement.spacedBy(Rhythm.gap)) {
             SectionTitle(if (capture.interrupted) "记录中断" else "记录时长", elapsedLabel(item.durationMs / 1000))
+            result.score?.let { score ->
+                InstrumentValue(score.points.toString(),score.grade,42,true)
+                ReportDisclosure("流畅度评分",Glyph.Info,"目标 "+score.target+" FPS",
+                    lines = score.parts.map { it.key to (it.value.number(1)+" 分") } + listOf(
+                        "达成率与低帧" to "平均帧率、1% Low 各除以目标帧率，上限 100%",
+                        "线性扣分" to "波动率 0–30%，每分钟 ≥50 ms 帧 0–30 次，电池峰温 38–48 ℃"))
+            }
             if (result.bands.isNotEmpty()) {
                 val interference = result.bands.filter { it.state == SamplingState.Interference }.sumOf { it.to - it.from }
                 val uncertain = result.bands.filter { it.state == SamplingState.Uncertain }.sumOf { it.to - it.from }
@@ -99,6 +109,13 @@ internal fun RecordDetailPage(id: String, onDeleted: () -> Unit, onCompare: (Str
     }
     failure?.let { StatusLine(Glyph.Info, it, error = true) }
     ReportCurveSection(result, item)
+    if (result.incidents.isNotEmpty()) Module("异常时刻","同步变化仅供参考") {
+        var expanded by remember { mutableStateOf(false) }
+        result.incidents.take(if (expanded) 40 else 4).forEach {
+            InfoRow(elapsedLabel(it.at.toLong()),it.title,it.detail.ifEmpty { null })
+        }
+        if (result.incidents.size > 4) ReportTextButton(if (expanded) "收起" else "展开全部") { expanded = !expanded }
+    }
     if (item.notes.isNotBlank()) {
         StatusLine(Glyph.Edit, "测试备注", item.notes)
     }
@@ -112,8 +129,11 @@ internal fun RecordDetailPage(id: String, onDeleted: () -> Unit, onCompare: (Str
     )
     var analysis by rememberSaveable(id) { mutableIntStateOf(0) }
     Module("性能分析") {
-        ReportTabs(listOf("帧率", "能耗", "温度", "采样"), analysis) { analysis = it }
-        val rows = when (analysis) {
+        val tabs = (result.sections.map { it.second.any { metric -> metric.value != null } } + true)
+            .mapIndexedNotNull { i, present -> i.takeIf { present } }
+        val section = analysis.takeIf { it in tabs } ?: tabs.first()
+        ReportTabs(tabs.map { listOf("帧率","能耗","温度","采样")[it] },tabs.indexOf(section)) { analysis = tabs[it] }
+        val rows = when (section) {
             0 -> metricRows(result.frames)
             1 -> metricRows(result.power)
             2 -> metricRows(result.temperature)
@@ -189,7 +209,7 @@ private fun ReportDisclosure(title: String, glyph: Glyph, summary: String? = nul
     }
 }
 
-private fun metricRows(metrics: List<ReportMetric>) = metrics.map { it.label to if (it.value != null) it.text() else "不可用" }
+private fun metricRows(metrics: List<ReportMetric>) = metrics.filter { it.value != null }.map { it.label to it.text() }
 
 @Composable
 private fun ReportDefinition(title: String, description: String) {
@@ -213,7 +233,7 @@ private fun ReportCurveSection(report: CaptureReport, item: CaptureItem) {
         Caption(if (series == null) "正在读取曲线" else "暂无可绘制的采样数据")
         return
     }
-    val primary = listOf(ChartMetric.Fps, ChartMetric.Watts).filter(series::containsKey)
+    val primary = series.keys.filter { it !in listOf(ChartMetric.Current,ChartMetric.Voltage) }
     val showOverview = primary.size > 1
     val categories = series.keys.toList()
     var selected by rememberSaveable(item.id) { mutableStateOf<ChartMetric?>(null) }
@@ -245,6 +265,17 @@ private fun ReportCurveSection(report: CaptureReport, item: CaptureItem) {
             val to = (visible.start + visible.span).number(1)
             Caption("可见区间  $from – $to 秒" + (visible.cursor?.let { "  ·  游标 ${it.number(1)} 秒" } ?: ""))
         }
+    }
+    axis(charts.first()).cursor?.let { cursor ->
+        val readings = series.mapNotNull { (metric, values) ->
+            val index = values.lowerBound(cursor)
+            val point = (maxOf(0,index-12)..minOf(values.lastIndex,index+12)).asSequence()
+                .map { values[it] }.filter { it.value != null }.minByOrNull { kotlin.math.abs(it.seconds-cursor) }
+                ?: return@mapNotNull null
+            if (kotlin.math.abs(point.seconds-cursor) > (if (metric == ChartMetric.Pss) 4.5 else 1.8)) null
+            else metric.label+" "+point.value.number(1)+" "+metric.unit+" ("+point.seconds.number(1)+" s)"
+        }
+        if (readings.isNotEmpty()) Panel { Caption(readings.joinToString("  ·  ")) }
     }
     charts.forEach { metric ->
         ProfessionalChart(metric, listOf(PlotSeries(item.displayTitle, series.getValue(metric), bands = report.bands)),

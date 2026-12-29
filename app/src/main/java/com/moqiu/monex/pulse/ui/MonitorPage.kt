@@ -30,8 +30,14 @@ internal fun MonitorPage(
         return
     }
     val context = LocalContext.current
-    LiveMonitorSummary(actualHz)
-    MonitorChart(openFull = onChart)
+    var section by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    DisplaySegmentedTrack(listOf("概览","硬件","能效"),section,true,directDrag = true) { section = it }
+    LiveMonitorSummary(actualHz,section == 0)
+    when (section) {
+        0 -> MonitorChart(openFull = onChart)
+        1 -> HardwarePanel()
+        2 -> EfficiencyPanel()
+    }
     DisplayCard {
         ShortcutGrid(listOf(
             Shortcut(Glyph.Info, "详细参数", onDetails),
@@ -48,7 +54,7 @@ internal fun MonitorPage(
 
 // Keep the service's high-frequency state reads out of the navigation rows.
 @Composable
-private fun LiveMonitorSummary(actualHz: Float?) {
+private fun LiveMonitorSummary(actualHz: Float?, overview: Boolean) {
     val context = LocalContext.current
     val start = rememberMonitorStart()
     val state = monitorStatus()
@@ -67,11 +73,11 @@ private fun LiveMonitorSummary(actualHz: Float?) {
                 if (active) MonitorRuntime.requestStop(context) else start(false)
             }
         }
-        if (active) {
+        if (active && overview) {
             DisplayDivider()
             LiveNumbers(numbers)
         }
-        if (state.running) {
+        if (state.running && overview) {
             DisplayDivider()
             AdaptiveColumns(columns = 3, minCell = 76.dp) {
                 MonitorMetric("平均 FPS", numbers, Modifier.weight(1f)) { it.frames.stats.avgFps }
@@ -81,7 +87,7 @@ private fun LiveMonitorSummary(actualHz: Float?) {
         }
     }
     state.message?.let { GlassNotice(it) }
-    if (state.running) {
+    if (state.running && overview) {
         numbers.field { if (it.frames.stats.liveFps == null) it.frames.reason else null }
             ?.let { Caption(it.ifBlank { "暂无有效帧率读数" }) }
         numbers.field { if (it.power.watts == null) it.power.reason else null }

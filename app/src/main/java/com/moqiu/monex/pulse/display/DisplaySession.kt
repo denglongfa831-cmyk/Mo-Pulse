@@ -30,7 +30,7 @@ internal class DisplaySession private constructor(context: Context) {
         revision.update { it + 1 }
     }
 
-    private fun rateWriting(): Boolean = rates.state.value.writing
+    private fun rateWriting(): Boolean = rates.state.value.writing || rates.gameWriting
     private fun displayBusy(): Boolean = controls.state.value.busy || controls.state.value.recoveryRequired
 
     init {
@@ -59,7 +59,9 @@ internal class DisplaySession private constructor(context: Context) {
             combine(preferences.state, permissions.state) { prefs, _ ->
                 prefs.mode to permissions.identity(prefs.mode)
             }.distinctUntilChanged().collect { (mode, identity) ->
+                com.moqiu.monex.pulse.monitor.DeviceAbilities.reset(identity)
                 rates.refresh()
+                if (identity != null) GameDisplay.recover(context, this@DisplaySession, identity)
                 if (identity != null) scope.launch(Dispatchers.IO) { TimeStatsGuard.recover(context, mode, identity) }
                 if (mode == WorkMode.Adb) controls.identityChanged(identity)
                 if (identity == null && mode == WorkMode.Adb && !AdbCommands.link.value.probing &&

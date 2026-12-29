@@ -46,7 +46,7 @@ internal data class DisplaySafety(
     val busy get() = phase != null
 }
 
-private data class Journal(val token: String, val mode: WorkMode, val targets: List<String>, val owner: String?)
+private data class Journal(val token: String, val mode: WorkMode, val targets: List<String>, val owner: String?, val game: String? = null)
 private data class WorkerStatus(
     val phase: String, val deadline: Long, val live: Boolean, val message: String?, val before: List<String>,
 ) {
@@ -86,11 +86,11 @@ internal class DisplayController(
         val token = storage.getString("token", null) ?: return null
         val mode = WorkMode.entries.firstOrNull { it != WorkMode.Normal && it.name == storage.getString("mode", null) } ?: return null
         val targets = storage.getString("targets", null)?.split('|') ?: return null
-        return Journal(token, mode, targets, storage.getString("owner", null))
+        return Journal(token, mode, targets, storage.getString("owner", null), storage.getString("game", null))
     }
 
     private fun save(journal: Journal) = storage.edit()
-        .putString("owner", journal.owner).putString("token", journal.token).putString("mode", journal.mode.name)
+        .putString("game",journal.game).putString("owner", journal.owner).putString("token", journal.token).putString("mode", journal.mode.name)
         .putString("targets", journal.targets.joinToString("|")).commit()
 
     // The quick overlay does not need to probe DPI or resolution capabilities on each open.
@@ -170,6 +170,13 @@ internal class DisplayController(
             for (i in 0..1) {
                 val target = journal.targets[i]
                 if (target == "-" || target == status.before[i + 2]) continue
+                val key = "game.${journal.owner}.$i"
+                if (journal.game != null) {
+                    if (journal.game == RESTORE) edit.remove(key)
+                    else edit.putString(key, DisplayReceipt(status.before[i],status.before[i+2],target).encode())
+                    continue
+                }
+                edit.remove(key)
                 val record = DisplayReceipt.confirmed(confirmed(journal.owner, i),
                     status.before[i], status.before[i + 2], target)
                 edit.putString("confirmed.${journal.owner}.$i", record?.encode()).putBoolean("history", true)
@@ -178,7 +185,20 @@ internal class DisplayController(
         return edit.commit()
     }
 
+    private val RESTORE = "@restore"
+    fun gameReceipt(owner: ExecutionIdentity, index: Int) =
+        DisplayReceipt.parse(storage.getString("game.${owner.name}.$index", null))
+    fun gameToken() = journal()?.takeIf { it.game != null }?.token
+    fun gameApply(owner: ExecutionIdentity, index: Int, target: String, pkg: String?) {
+        if (owner != inspectedOwner || index !in 0..1) return
+        val values = MutableList(4) { "-" }
+        values[index] = target
+        start(values,0,pkg ?: RESTORE)
+    }
     override fun apply(change: DisplayChange, display: DisplaySnapshot) {
+        if (!change.isEmpty) start(restoreTargets(change).arguments(), display.displayId, null)
+    }
+    private fun start(values: List<String>, id: Int?, game: String?) {
         val mode = inspectedMode
         val current = state.value
         if (rateWriting()) {
@@ -186,14 +206,13 @@ internal class DisplayController(
             return
         }
         if (current.busy || active?.isActive == true || current.recoveryRequired || journal() != null) return
-        if (!eligible || display.displayId != currentId || change.isEmpty || !current.capability.canChangeSize) return
+        if (!eligible || id != currentId || !current.capability.canChangeSize) return
         val owner = inspectedOwner?.takeIf { it == permissions.identity(mode) } ?: return
-        val targets = restoreTargets(change)
-        if (targets.isEmpty) {
+        if (values.all { it == "-" }) {
             mutable.update { it.copy(notice = "当前授权身份没有对应的恢复记录") }
             return
         }
-        val journal = Journal(UUID.randomUUID().toString().replace("-", ""), mode, targets.arguments(), owner.name)
+        val journal = Journal(UUID.randomUUID().toString().replace("-", ""), mode, values, owner.name, game)
         if (!save(journal)) {
             mutable.update { it.copy(notice = "无法保存安全事务记录，系统参数未修改") }
             return
@@ -291,6 +310,16 @@ internal class DisplayController(
                 }
                 "ready" -> if (allowApply && status.live && !applySent) {
                     val stale = (0..1).any { i ->
+                        if (journal.targets[i] == "-") return@any false
+                        if (journal.game == RESTORE) {
+                            val key = "game.${journal.owner}.$i"
+                            val saved = DisplayReceipt.parse(storage.getString(key,null))
+                            val mismatch = saved == null || status.before.size < 4 || saved.original != journal.targets[i] ||
+                                !saved.matches(status.before[i],status.before[i+2])
+                            if (mismatch && status.before.size >= 4) storage.edit().remove(key).commit()
+                            return@any mismatch
+                        }
+                        if (journal.game != null) return@any journal.game != com.moqiu.monex.pulse.recording.GameProfiles.active.value
                         val record = journal.owner?.let { confirmed(it, i) }
                         record != null && journal.targets[i] == record.original &&
                             (status.before.size < 4 || !record.matches(status.before[i], status.before[i + 2]))
@@ -342,7 +371,7 @@ internal class DisplayController(
 
     private fun finish(message: String) {
         val cleared = storage.edit().remove("token").remove("owner").remove("mode")
-            .remove("targets").remove("before").remove("terminal").commit()
+            .remove("game").remove("targets").remove("before").remove("terminal").commit()
         mutable.update { it.copy(phase = null, confirmation = null, decisionWaiting = false,
             recoveryRequired = !cleared, notice = message) }
         onChanged()

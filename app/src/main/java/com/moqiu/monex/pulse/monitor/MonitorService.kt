@@ -54,13 +54,17 @@ class MonitorService : Service() {
     private var recordRequested = false
     private var gameRecordRequested = false
     private var stopping = false
-    private val smart by lazy { SmartPreferences.get(this).state }
+    private val smart by lazy { SmartPreferences.get(this).effective }
     private var smartOnly = false
     private var continuity = MonitorContinuity()
-    private var frameTarget: ForegroundApp? = null
+    @Volatile private var frameTarget: ForegroundApp? = null
     private var frameName: String? = null
     private var frameLayer: String? = null
     private var priorFrameNs = 0L
+    private var runtimeAt = 0L
+    private var runtimePkg: String? = null
+    private var peakPss: Double? = null
+    private var memoryPkg: String? = null
     private val home by lazy { homePackage() }
     private var panelApp: Pair<ForegroundApp, Long>? = null
 
@@ -145,7 +149,7 @@ class MonitorService : Service() {
         if (stopping) return
         val owner = MonitorRuntime.state.value.id ?: return
         CaptureRecorder.reconcile(this, owner, foreground, at)
-        if (!stopping && smartOnly && !smart.value.watching && !CaptureRecorder.state.value.active &&
+        if (!stopping && smartOnly && GameProfiles.all.value[GameProfiles.active.value]?.hud != true && !smart.value.watching && !CaptureRecorder.state.value.active &&
             preferences.state.value.values.none(HudProfile::visible)) {
             preferences.resumeWanted = false
             stopping = true
@@ -252,7 +256,7 @@ class MonitorService : Service() {
                 if (view == null) CaptureRecorder.pause(capture, SamplingState.Interference, at)
                 else CaptureRecorder.observe(capture, view, packageName, home, name, at)
             }
-            if (smart.value.watching && view != null) {
+            if ((smart.value.watching || capture.smart) && view != null) {
                 reconcileSmart(view.smartForeground(packageName, layer), at / 1_000_000)
             }
         }
@@ -366,15 +370,45 @@ class MonitorService : Service() {
         publishVisible()
     }
 
-    private fun receiveBattery(reading: PowerReading, at: Long) {
+    private fun receiveBattery(reading: PowerReading, at: Long, hardware: Hardware?, energy: Long?) {
         val id = MonitorRuntime.state.value.id ?: return
         continuity.battery(reading, at)
-        publishSample(MonitorSample(id, at, frameTarget, frameName, null, null,
+        val pkg = frameTarget?.takeIf { it.recordable(packageName,home) }?.packageName
+        val state = MonitorRuntime.state.value
+        val sample = MonitorSample(id, at, frameTarget, frameName, null, null,
             null, emptyList(), emptyList(), false, "", reading.watts, reading.direction, reading.temperatureC,
             reading.source, reading.reason, frameAttempt = false, currentMa = reading.currentMa,
             voltageV = reading.voltageV, averagedPowerSeconds = reading.averagedSeconds,
             currentAtNs = reading.currentAtNs, voltageAtNs = reading.voltageAtNs,
-            temperatureAtNs = reading.temperatureAtNs, powerAtNs = reading.powerAtNs, powerStartNs = reading.powerStartNs))
+            temperatureAtNs = reading.temperatureAtNs, powerAtNs = reading.powerAtNs, powerStartNs = reading.powerStartNs,
+            hardware = hardware)
+        val live = MonitorRuntime.chart.value + sample
+        val efficiency = liveEfficiency(live,at,pkg)
+        publishSample(sample.copy(perWatt = efficiency?.fpsW))
+        if (memoryPkg != pkg) {
+            memoryPkg = pkg
+            peakPss = null
+        }
+        hardware?.pss?.takeIf { hardware.pkg == pkg }?.let { peakPss = maxOf(it,peakPss ?: it) }
+        val recent = live.asReversed().asSequence().takeWhile { at-it.elapsedNs <= 12_000_000_000L }
+            .mapNotNull { it.hardware }.filter { it.pkg == pkg }.toList()
+        val h = recent.firstOrNull()?.takeIf { at-it.at < 4_000_000_000L }
+        val visible = h?.copy(pss = recent.firstNotNullOfOrNull { it.pss }, self = recent.firstNotNullOfOrNull { it.self },
+            cpuC = recent.firstNotNullOfOrNull { it.cpuC.takeIf { _ -> at-it.at < 5_000_000_000L } },
+            gpuC = recent.firstNotNullOfOrNull { it.gpuC.takeIf { _ -> at-it.at < 5_000_000_000L } })
+        val estimate = when {
+            pkg == null || reading.direction != PowerDirection.Discharging || reading.watts == null -> {
+                runtimeAt = 0L
+                null
+            }
+            runtimePkg != pkg || at >= runtimeAt -> {
+                runtimePkg = pkg
+                runtimeAt = at + 12_000_000_000L
+                forecast(live,energy,at)
+            }
+            else -> state.hours
+        }
+        MonitorRuntime.set(state.copy(hardware = visible, efficiency = efficiency, hours = estimate, peakPss = peakPss))
         publishVisible()
     }
 
@@ -406,11 +440,22 @@ class MonitorService : Service() {
         MonitorRuntime.resetHistory()
         continuity = MonitorContinuity()
         MonitorRuntime.set(MonitorState(id, started))
+        scope.launch {
+            GameProfiles.active.drop(1).collect {
+                renderWindows(true)
+                // The effective recording policy is updated by the same foreground transition.
+                launch { delay(50); reconcileSmart() }
+            }
+        }
         scope.launch { smart.collect { reconcileSmart() } }
         val battery = BatteryPowerSampler(this).also { batteries = it }
         runCatching { battery.start() }.onFailure { MonitorDiagnostics.event("power/register", "${it.javaClass.simpleName} ${it.message.orEmpty()}") }
         scope.launch(Dispatchers.IO) {
             var channel: MonitorChannel? = null
+            val hardware = HardwareSampler(this@MonitorService)
+            val energyGauge = getSystemService(android.os.BatteryManager::class.java)
+            var energy: Long? = null
+            var nextEnergy = 0L
             var nextNode = 0L
             var checkpointAt = 0L
             try {
@@ -421,6 +466,13 @@ class MonitorService : Service() {
                         awaitMonitoring()
                     }
                     val begin = elapsedMs()
+                    if (begin >= nextEnergy) {
+                        energy = runCatching { energyGauge.getLongProperty(android.os.BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER) }.getOrNull()
+                        nextEnergy = begin + 15000
+                    }
+                    val target = frameTarget?.takeIf { it.recordable(packageName, home) }?.packageName
+                    val hw = try { channel?.let { hardware.sample(it, target) } }
+                        catch (e: Exception) { channel?.close(); channel = null; null }
                     var result: CommandResult? = null
                     var midpoint: Long? = null
                     if (begin >= nextNode) {
@@ -447,7 +499,7 @@ class MonitorService : Service() {
                         PowerReading(reason = "电池采样失败")
                     }
                     val at = SystemClock.elapsedRealtimeNanos()
-                    withContext(Dispatchers.Main.immediate) { receiveBattery(reading, at) }
+                    withContext(Dispatchers.Main.immediate) { receiveBattery(reading, at, hw, energy) }
                     if (elapsedMs() >= checkpointAt) {
                         MonitorDiagnostics.checkpoint(this@MonitorService)
                         checkpointAt = elapsedMs() + 5000
@@ -490,7 +542,7 @@ class MonitorService : Service() {
             CoroutineScope(Dispatchers.IO).launch { CaptureRecorder.stop(true, id) }
         }
         val current = MonitorRuntime.state.value
-        MonitorRuntime.set(current.copy(id = null, initializing = false,
+        MonitorRuntime.set(current.copy(id = null, initializing = false, hardware = null, efficiency = null, hours = null, peakPss = null,
             frames = current.frames.copy(stats = current.frames.stats.copy(liveFps = null, liveMs = null), reason = "监测已停止"),
             power = PowerReading(reason = "监测已停止")))
         val recording = videoState.value.phase != Phase.Idle

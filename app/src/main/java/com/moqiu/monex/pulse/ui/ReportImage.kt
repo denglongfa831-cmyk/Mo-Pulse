@@ -26,7 +26,7 @@ import kotlinx.coroutines.withContext
 
 private enum class ReportStyle(val label: String) { Brief("简洁"), Complete("完整"), Custom("自定义") }
 private enum class ImageGroup(val label: String) {
-    Frames("帧率统计"), Power("功耗统计"), Temperature("温度统计"), Notes("测试备注"),
+    Hardware("硬件曲线"), Frames("帧率统计"), Power("功耗统计"), Temperature("温度统计"), Notes("测试备注"),
     Device("设备信息"), Package("应用包名"), Coverage("覆盖率与来源"),
     FpsPlot("FPS 曲线"), PowerPlot("功耗曲线"), FramePlot("帧时间曲线"), TempPlot("温度曲线")
 }
@@ -150,8 +150,11 @@ private data class ImageOptions(val dark: Boolean, val groups: Set<ImageGroup>, 
 
 private fun renderImage(context: Context, reports: List<CaptureReport>, baseline: Int, options: ImageOptions): Bitmap {
     val charts = listOf(
-        ImageGroup.FpsPlot to ChartMetric.Fps, ImageGroup.PowerPlot to ChartMetric.Watts,
-        ImageGroup.FramePlot to ChartMetric.Time, ImageGroup.TempPlot to ChartMetric.Temperature,
+        ImageGroup.FpsPlot to ChartMetric.Fps, ImageGroup.FramePlot to ChartMetric.Time,
+        ImageGroup.Hardware to ChartMetric.Cpu, ImageGroup.Hardware to ChartMetric.Clock,
+        ImageGroup.Hardware to ChartMetric.Gpu, ImageGroup.Hardware to ChartMetric.GpuClock,
+        ImageGroup.Hardware to ChartMetric.Pss, ImageGroup.Hardware to ChartMetric.Memory,
+        ImageGroup.PowerPlot to ChartMetric.Watts, ImageGroup.TempPlot to ChartMetric.Temperature,
     ).filter { it.first in options.groups }.map { (_, metric) ->
         metric to reports.mapIndexedNotNull { index, report ->
             reportPlot(report, metric).takeIf { points -> points.any { it.value != null } }
@@ -166,14 +169,20 @@ private fun renderImage(context: Context, reports: List<CaptureReport>, baseline
         reports.forEachIndexed { i, report ->
             application(context, report, i.takeIf { reports.size > 1 }, i == baseline)
         }
+        if (reports.size == 1 && ImageGroup.Frames in options.groups) {
+            val report = reports.first()
+            report.score?.let { text("流畅度   "+it.points+"   "+it.grade+"     ·     目标 "+it.target+" FPS",44f,ink,bold=true,top=20) }
+            report.peakMemory?.let { text("游戏峰值 PSS   "+it.number(0)+" MiB",30f,muted,top=12) }
+        }
         val sections = listOf(ImageGroup.Frames, ImageGroup.Power, ImageGroup.Temperature)
         for (index in sections.indices) {
             if (sections[index] !in options.groups) continue
             val (heading, items) = reports.first().sections[index]
-            text(heading, 38f, ink, bold = true, top = 16)
             val metrics = items.filter {
-                !options.brief || it.label in listOf("平均 FPS", "1% Low", "每分钟卡顿", "平均功耗", "累计能耗", "平均温度", "最高温度", "测试温升")
-            }.distinctBy(ReportMetric::label)
+                !options.brief || it.label in listOf("整机每瓦帧率","平均 FPS", "1% Low", "每分钟卡顿", "平均功耗", "累计能耗", "平均温度", "最高温度", "测试温升")
+            }.distinctBy(ReportMetric::label).filter { reports.size > 1 || it.value != null }
+            if (metrics.isEmpty()) continue
+            text(heading, 38f, ink, bold = true, top = 16)
             if (reports.size == 1) {
                 metrics.chunked(2).forEach { group ->
                     val top = y

@@ -60,8 +60,8 @@ internal class ReplayPolicy {
     }
 }
 
-internal data class ReplayConfig(val enabled: Boolean = false, val games: Set<String> = emptySet()) {
-    val watching get() = enabled && games.isNotEmpty()
+internal data class ReplayConfig(val enabled: Boolean = false, val games: Set<String> = emptySet(), val profiles: Boolean = false) {
+    val watching get() = profiles || enabled && games.isNotEmpty()
     fun accepts(pkg: String, systemGame: Boolean) = if (enabled) pkg in games else systemGame
 }
 

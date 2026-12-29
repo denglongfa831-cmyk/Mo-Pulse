@@ -23,8 +23,24 @@ import kotlin.math.log10
 import kotlin.math.pow
 
 internal enum class ChartMetric(val label: String, val unit: String) {
-    Fps("FPS", "FPS"), Watts("功耗", "W"), Time("帧时间", "ms"), Temperature("电池温度", "℃"),
+    Fps("FPS", "FPS"), Time("帧时间","ms"),
+    Cpu("CPU 总负载","%"), Clock("CPU 频率","MHz"), CpuTemp("CPU 温度","℃"),
+    Gpu("GPU 负载","%"), GpuClock("GPU 频率","MHz"), GpuTemp("GPU 温度","℃"),
+    Pss("游戏内存","MiB"), Memory("内存使用率","%"),
+    Efficiency("整机能效","FPS/W"), Watts("功耗", "W"), Temperature("电池温度", "℃"),
     Current("电流", "mA"), Voltage("电压", "V")
+}
+
+internal fun ChartMetric.read(h: Hardware?) = when (this) {
+    ChartMetric.Cpu -> h?.cpu
+    ChartMetric.Clock -> h?.fastest
+    ChartMetric.CpuTemp -> h?.cpuC
+    ChartMetric.Gpu -> h?.gpu
+    ChartMetric.GpuClock -> h?.gpuMHz
+    ChartMetric.GpuTemp -> h?.gpuC
+    ChartMetric.Pss -> h?.pss
+    ChartMetric.Memory -> h?.used
+    else -> null
 }
 
 internal data class PlotPoint(
@@ -38,7 +54,7 @@ internal fun plotLink(previous: PlotPoint?, point: PlotPoint, missing: Boolean):
     if (previous?.value == null || point.value == null || previous.series != point.series) return PlotLink.None
     val span = point.seconds - previous.seconds
     return when {
-        span <= 0 || span > 3.5 -> PlotLink.None
+        span <= 0 || span > (if (point.series?.startsWith("Pss") == true) 12.0 else 3.5) -> PlotLink.None
         missing || point.gap || span > 1.6 -> PlotLink.Bridged
         else -> PlotLink.Real
     }
@@ -55,6 +71,7 @@ internal fun capturePlot(points: List<CapturePoint>, metric: ChartMetric) =
             ChartMetric.Temperature -> PlotPoint(p.temperatureSeconds ?: p.seconds, p.temperature, "temperature")
             ChartMetric.Current -> PlotPoint(p.currentSeconds ?: p.seconds, p.current, "current")
             ChartMetric.Voltage -> PlotPoint(p.voltageSeconds ?: p.seconds, p.voltage, "voltage")
+            else -> PlotPoint(p.seconds,metric.read(p.hardware),metric.name)
         }
     }.sortedBy(PlotPoint::seconds).toList()
 
@@ -63,8 +80,12 @@ internal fun MonitorChart(openFull: (() -> Unit)? = null) {
     var selected by rememberSaveable { mutableIntStateOf(0) }
     var rangeIndex by rememberSaveable { mutableIntStateOf(1) }
     val ranges = listOf(15, 30, 60, 120)
-    val metrics = if (openFull == null) ChartMetric.entries else listOf(ChartMetric.Fps, ChartMetric.Watts)
-    val metric = metrics[selected]
+    val sources by DeviceAbilities.sources.pageState()
+    val metrics = if (openFull == null) ChartMetric.entries.filter { metric ->
+        val source = Source.entries.find { it.name == metric.name }
+        source == null || sources.second[source] in listOf(Support.Yes,Support.Missing)
+    } else listOf(ChartMetric.Fps, ChartMetric.Watts)
+    val metric = metrics.getOrElse(selected) { metrics.first() }
     val span = ranges[rangeIndex]
     if (openFull != null) {
         Panel {
@@ -86,7 +107,7 @@ internal fun MonitorChart(openFull: (() -> Unit)? = null) {
 }
 
 @Composable
-private fun LivePlot(metric: ChartMetric, span: Int, compact: Boolean) {
+internal fun LivePlot(metric: ChartMetric, span: Int, compact: Boolean) {
     val samples by MonitorRuntime.chart.pageState()
     val clock = MonitorRuntime.state.pageState()
     val startedAt = clock.field { it.startedAt }
@@ -113,6 +134,8 @@ private fun LivePlot(metric: ChartMetric, span: Int, compact: Boolean) {
                 ChartMetric.Temperature -> PlotPoint(at, s.temperatureC, "temperature")
                 ChartMetric.Current -> PlotPoint(at, s.currentMa, "current")
                 ChartMetric.Voltage -> PlotPoint(at, s.voltageV, "voltage")
+                ChartMetric.Efficiency -> PlotPoint(at, s.perWatt, s.target?.packageName)
+                else -> PlotPoint((s.hardware?.at ?: s.elapsedNs)/1e9 - startedAt/1e3,metric.read(s.hardware),metric.name)
             }
         }.sortedBy(PlotPoint::seconds).toList()
     }

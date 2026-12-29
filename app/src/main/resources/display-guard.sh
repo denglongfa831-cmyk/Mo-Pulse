@@ -266,7 +266,11 @@ case "$op" in
         command -v setsid >/dev/null && command -v timeout >/dev/null && [ -r /proc/uptime ] ||
             fail '系统缺少独立看门狗所需的工具'
         owner_active || fail '仅在当前设备所有者会话中支持写入'
-        open_base
+        if [ -e "$base" ] || [ -L "$base" ]; then
+            secure_dir "$base" || fail '安全事务目录状态异常'
+        else
+            [ -w "${base%/*}" ] || fail '安全事务目录不可写'
+        fi
         size_text=$(size_output) && dpi_text=$(dpi_output) &&
             valid_size "$(physical_size "$size_text")" && valid_dpi "$(physical_dpi "$dpi_text")" ||
             fail '无法读取 WindowManager 核心参数'

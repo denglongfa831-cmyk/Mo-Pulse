@@ -34,7 +34,7 @@ internal class FrameSampler(private val context: Context, private val channel: M
 
     private fun inspect(capture: CaptureState): ForegroundSnapshot {
         val focus = channel.read(MonitorRead.Focus)
-        val settings = smart.state.value
+        val settings = smart.effective.value
         // Active captures always inspect visible windows. While counting down, also
         // verify non-target focus changes so a floating app cannot signal an exit.
         val pkg = if (!capture.active && settings.watching && focus.success)

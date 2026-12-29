@@ -50,21 +50,21 @@ internal object CaptureExport {
             "current_valid,voltage_valid,temperature_valid,frame_valid,power_direction,source,interval_index," +
             "presentation_source_ns,presentation_elapsed_ns,presentation_relative_s,count_window_ns,power_window_s," +
             "current_observed_elapsed_ns,voltage_observed_elapsed_ns,temperature_observed_elapsed_ns,power_observed_elapsed_ns," +
-            "observed_package,frame_mask,battery_mask,effective_fps,power_window_start_ns,sampling_state")
+            "observed_package,frame_mask,battery_mask,effective_fps,power_window_start_ns,sampling_state,hardware_json")
         db.rawQuery("""
             SELECT 0 AS kind,COALESCE(sampled_at,elapsed) AS at,fps,NULL,watts,current_ma,voltage_v,temperature,
                 direction,CASE WHEN frame_attempt=1 THEN frame_source ELSE power_source END,NULL,NULL,NULL,
                 count_window_ns,power_window_s,frame_attempt,power_attempt,current_at_ns,voltage_at_ns,temperature_at_ns,power_at_ns,
-                package_name,masked,battery_mask,${fpsColumn(false)},power_start_ns,NULL
+                package_name,masked,battery_mask,${fpsColumn(false)},power_start_ns,NULL,hardware
             FROM readings WHERE capture=?
             UNION ALL
             SELECT 1,COALESCE(r.sampled_at,r.elapsed),NULL,i.span,NULL,NULL,NULL,NULL,NULL,r.frame_source,
                 i.ordinal,i.presented_ns,i.presented_elapsed_ns,NULL,NULL,1,0,NULL,NULL,NULL,NULL,
-                r.package_name,i.mask,NULL,NULL,NULL,NULL
+                r.package_name,i.mask,NULL,NULL,NULL,NULL,NULL
             FROM intervals i JOIN readings r ON r.capture=i.capture AND r.elapsed=i.elapsed WHERE i.capture=?
             UNION ALL
             SELECT 2,at_ns,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,0,NULL,NULL,NULL,NULL,
-                NULL,NULL,NULL,NULL,NULL,state
+                NULL,NULL,NULL,NULL,NULL,state,NULL
             FROM sampling_marks WHERE capture=?
             ORDER BY at,kind,11
         """.trimIndent(), arrayOf(id, id, id)).use { rows ->
@@ -90,7 +90,7 @@ internal object CaptureExport {
                     (17..20).map { column -> rows.getLong(column).takeUnless { rows.isNull(column) } } +
                     listOf(rows.getString(21), rows.getInt(22).takeIf { frameAttempt },
                         rows.getInt(23).takeIf { powerAttempt }, rows.value(24),
-                        rows.getLong(25).takeUnless { rows.isNull(25) }, rows.getString(26))
+                        rows.getLong(25).takeUnless { rows.isNull(25) }, rows.getString(26), rows.getString(27))
                 writer.write(fields.joinToString(",", transform = ::csvField))
                 writer.write("\r\n")
             }

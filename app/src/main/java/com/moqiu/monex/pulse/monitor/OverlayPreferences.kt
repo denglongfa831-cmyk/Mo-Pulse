@@ -6,7 +6,7 @@ import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal enum class OverlayMetric(val title: String, val short: String, val unit: String) {
+internal enum class OverlayMetric(val title: String, val short: String, val unit: String, val source: Source? = null) {
     Fps("实时 FPS", "FPS", "FPS"),
     Power("实时功耗", "功耗", "W"),
     Temperature("电池温度", "温度", "℃"),
@@ -22,6 +22,14 @@ internal enum class OverlayMetric(val title: String, val short: String, val unit
     Stutters("卡顿次数", "卡顿", "次"),
     Duration("监测时长", "时长", ""),
     RefreshRate("实际刷新率", "刷新", "Hz"),
+    Cpu("CPU 总负载","CPU","%",Source.Cpu),
+    CpuClock("CPU 最高核心频率","CPU","MHz",Source.Clock),
+    Gpu("GPU 负载","GPU","%",Source.Gpu),
+    GpuClock("GPU 频率","GPU","MHz",Source.GpuClock),
+    CpuTemp("CPU 温度","CPU","℃",Source.CpuTemp),
+    GpuTemp("GPU 温度","GPU","℃",Source.GpuTemp),
+    Memory("游戏内存","PSS","MiB",Source.Pss),
+    Efficiency("每瓦帧率","能效","FPS/W"),
 }
 
 internal val miniMetrics = listOf(OverlayMetric.Fps, OverlayMetric.AverageFps, OverlayMetric.Power,
@@ -55,6 +63,8 @@ internal enum class HudPreset(val title: String, val detail: String, val mark: S
     Pacing("帧时间", "帧时间柱、低帧与卡顿", "▥"),
     Recorder("性能记录", "游戏内开始或结束记录", "●"),
     Custom("自定义专业", "任意组合指标与曲线", "+"),
+    Hardware("紧凑硬件","帧率、处理器与内存","CPU"),
+    Pro("专业模式","帧率、硬件、能效与低帧","PRO"),
     Mini("顶部迷你悬浮监视窗", "贴近状态栏的单行读数", "—");
 
     fun defaults(): OverlayOptions {
@@ -66,6 +76,9 @@ internal enum class HudPreset(val title: String, val detail: String, val mark: S
             Trends -> listOf(OverlayMetric.Fps, OverlayMetric.Power)
             Pacing -> listOf(OverlayMetric.FrameTime, OverlayMetric.Low, OverlayMetric.Stutters)
             Custom -> listOf(OverlayMetric.Fps, OverlayMetric.AverageFps, OverlayMetric.Power, OverlayMetric.Temperature, OverlayMetric.Low)
+            Hardware -> listOf(OverlayMetric.Fps, OverlayMetric.Cpu, OverlayMetric.Gpu, OverlayMetric.Memory)
+            Pro -> listOf(OverlayMetric.Fps,OverlayMetric.Power,OverlayMetric.Low,OverlayMetric.Cpu,OverlayMetric.CpuClock,
+                OverlayMetric.Gpu,OverlayMetric.GpuClock,OverlayMetric.CpuTemp,OverlayMetric.GpuTemp,OverlayMetric.Memory,OverlayMetric.Efficiency)
             Mini -> listOf(OverlayMetric.Fps, OverlayMetric.Power, OverlayMetric.Temperature, OverlayMetric.RefreshRate)
         }
         if (this == Mini) return OverlayOptions(order = miniMetrics, enabled = selected.toSet(),
@@ -74,7 +87,7 @@ internal enum class HudPreset(val title: String, val detail: String, val mark: S
         val layout = when (this) {
             Numbers -> OverlayLayout.Horizontal
             Vertical -> OverlayLayout.Vertical
-            Pacing, Custom -> OverlayLayout.Grid
+            Hardware, Pro, Pacing, Custom -> OverlayLayout.Grid
             else -> OverlayLayout.Compact
         }
         val charts = when (this) {
@@ -314,6 +327,14 @@ internal fun OverlayMetric.formatted(state: MonitorState, o: OverlayOptions): Pa
         else -> short
     }.takeIf { o.names }.orEmpty()
     val raw = when (this) {
+        OverlayMetric.Cpu -> state.hardware?.cpu.number(0)
+        OverlayMetric.CpuClock -> state.hardware?.fastest.number(0)
+        OverlayMetric.Gpu -> state.hardware?.gpu.number(0)
+        OverlayMetric.GpuClock -> state.hardware?.gpuMHz.number(0)
+        OverlayMetric.CpuTemp -> state.hardware?.cpuC.number(1)
+        OverlayMetric.GpuTemp -> state.hardware?.gpuC.number(1)
+        OverlayMetric.Memory -> state.hardware?.pss.number(0)
+        OverlayMetric.Efficiency -> state.efficiency?.fpsW.number(1)
         OverlayMetric.Fps -> f.liveFps.number(1)
         OverlayMetric.AverageFps -> f.avgFps.number(1)
         OverlayMetric.High -> f.maxFps.number(1)
@@ -337,4 +358,18 @@ internal fun OverlayMetric.formatted(state: MonitorState, o: OverlayOptions): Pa
 
 internal fun Double?.number(digits: Int): String? = this?.takeIf(Double::isFinite)?.let {
     String.format(Locale.ROOT, "%.${digits}f", it)
+}
+
+internal fun OverlayOptions.adapted(): OverlayOptions {
+    val support = DeviceAbilities.sources.value.second
+    val available = enabled.filterTo(mutableSetOf()) {
+        it.source == null || support[it.source] in listOf(Support.Yes, Support.Missing)
+    }
+    if (available == enabled) return this
+    val fit = when (available.size) {
+        0,1 -> 138
+        2 -> 200
+        else -> width
+    }
+    return copy(enabled = available, width = minOf(width,fit))
 }
