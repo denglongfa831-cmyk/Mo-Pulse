@@ -408,7 +408,16 @@ class MonitorService : Service() {
             }
             else -> state.hours
         }
-        MonitorRuntime.set(state.copy(hardware = visible, efficiency = efficiency, hours = estimate, peakPss = peakPss))
+        // Keep a labelled, display-only snapshot while the user returns to the monitor.
+        // Never put historical values into new samples, live overlays or exported statistics.
+        val recentEnergy = when {
+            reading.direction != PowerDirection.Discharging || reading.watts == null -> null
+            pkg != null && efficiency != null -> RecentEnergy(at, frameName ?: pkg, efficiency, estimate)
+            pkg == null -> state.recentEnergy?.takeIf { at - it.at in 0..60_000_000_000L }
+            else -> null
+        }
+        MonitorRuntime.set(state.copy(hardware = visible, efficiency = efficiency, hours = estimate,
+            recentEnergy = recentEnergy, peakPss = peakPss))
         publishVisible()
     }
 

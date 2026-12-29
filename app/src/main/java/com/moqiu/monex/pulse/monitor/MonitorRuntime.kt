@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+internal data class RecentEnergy(val at: Long, val name: String, val efficiency: Efficiency, val hours: Double?)
+
 internal data class MonitorState(
     val id: String? = null,
     val startedAt: Long = 0,
@@ -25,6 +27,7 @@ internal data class MonitorState(
     val hardware: Hardware? = null,
     val efficiency: Efficiency? = null,
     val hours: Double? = null,
+    val recentEnergy: RecentEnergy? = null,
     val peakPss: Double? = null,
     val refreshHz: Float? = null,
 ) { val running get() = id != null }

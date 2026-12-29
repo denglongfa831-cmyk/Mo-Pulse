@@ -27,9 +27,17 @@ case "${'$'}2" in *f*)
 esac
 k=/sys/class/kgsl/kgsl-3d0
 case "${'$'}2" in *g*)
-  one gpu "${'$'}k/gpuclk" || one gpu "${'$'}k/devfreq/cur_freq"
-  one max "${'$'}k/max_gpuclk" || one max "${'$'}k/devfreq/max_freq"
-  one model "${'$'}k/gpu_model" ;;
+  if [ -d "${'$'}k" ]; then
+    one gpu "${'$'}k/gpuclk" || one gpu "${'$'}k/devfreq/cur_freq"
+    one max "${'$'}k/max_gpuclk" || one max "${'$'}k/devfreq/max_freq"
+    one model "${'$'}k/gpu_model"
+  else
+    for d in /sys/class/devfreq/*.gpu /sys/class/devfreq/*.mali /sys/class/devfreq/gpu; do
+      one gpu "${'$'}d/cur_freq" || continue
+      one max "${'$'}d/max_freq"
+      break
+    done
+  fi ;;
 esac
 if [ "${'$'}u" = 0 ]; then
   case "${'$'}2" in *l*) one busy "${'$'}k/gpu_busy_percentage" ;; esac

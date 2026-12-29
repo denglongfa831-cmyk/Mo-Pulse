@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.moqiu.monex.pulse.device.readDefaultPanel
 import com.moqiu.monex.pulse.display.*
@@ -113,8 +114,14 @@ internal fun HardwarePanel() {
 @Composable
 internal fun EfficiencyPanel() {
     val state by MonitorRuntime.state.pageState(numbers = true)
-    val e = state.efficiency.takeIf { state.running }
-    Module("整机能效","电池侧放电") {
+    val recent = state.recentEnergy?.takeIf {
+        state.running && state.efficiency == null && state.power.direction == PowerDirection.Discharging &&
+            android.os.SystemClock.elapsedRealtimeNanos() - it.at in 0..60_000_000_000L
+    }
+    val e = state.efficiency.takeIf { state.running } ?: recent?.efficiency
+    Module("整机能效", if (recent == null) "电池侧放电" else "最近一次放电采样") {
+        if (recent != null) Caption(recent.name + " · " +
+            ((android.os.SystemClock.elapsedRealtimeNanos() - recent.at) / 1_000_000_000L) + " 秒前")
         if (e == null) Caption(if (state.power.direction == PowerDirection.Charging) "充电中" else "等待同步的帧时间与放电数据")
         else {
             InstrumentValue(e.fpsW.number(2),"FPS/W",36,true)
@@ -122,7 +129,9 @@ internal fun EfficiencyPanel() {
             InfoRow("同步平均功耗",e.watts.number(2)+" W")
             InfoRow("有效区间",e.seconds.number(1)+" 秒")
         }
-        if (state.running && state.hours != null) InfoRow("预计剩余续航",state.hours.number(1)+" 小时")
+        if (state.running) (state.hours ?: recent?.hours)?.let {
+            InfoRow(if (recent == null) "预计剩余续航" else "采样时预计续航",it.number(1)+" 小时")
+        }
     }
     if (state.running && e != null) Panel { LivePlot(ChartMetric.Efficiency,60,false) }
 }
@@ -160,9 +169,14 @@ internal fun ProfilesPage(verified: Boolean, size: Boolean, rate: Boolean) {
     DisplayCard {
         if (rows.isEmpty()) Caption(if (adding || query.isNotBlank()) "没有匹配的应用" else "选择「添加游戏」创建独立配置",Modifier.padding(Rhythm.inset))
         rows.take(count).forEachIndexed { i, app ->
-            GlasmioListRow(titleContent = { Txt(app.label,maxLines = 1) },
-                leading = { RecordedAppIcon(app.pkg,32.dp) },
-                detail = if (active == app.pkg) "当前游戏" else profiles[app.pkg]?.summary() ?: app.pkg,
+            val detail = profiles[app.pkg]?.summary() ?: app.pkg
+            GlasmioListRow(titleContent = {
+                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    Txt(app.label, Type.Label, maxLines = 2)
+                    Txt(if (active == app.pkg) "当前游戏 · $detail" else detail,
+                        Type.Detail, color = palette.muted, maxLines = if (adding) 1 else 2)
+                }
+            }, leading = { RecordedAppIcon(app.pkg,32.dp) },
                 onClick = { editing = app.pkg },showTopSeparator = i > 0)
         }
         if (rows.size > count) ReportTextButton("显示更多",Modifier.fillMaxWidth()) { count += 20 }
@@ -222,5 +236,21 @@ private fun ProfileEditor(title: String, pkg: String, saved: GameProfile?, verif
 @Composable
 private fun <T> GameChoice(label: String, choices: List<T>, selected: T?, text: (T) -> String, set: (T?) -> Unit) {
     Caption(label)
-    ReportTabs(listOf("跟随全局")+choices.map(text),choices.indexOf(selected)+1) { set(choices.getOrNull(it-1)) }
+    val labels = listOf("跟随全局") + choices.map(text)
+    val selection = choices.indexOf(selected) + 1
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val scale = LocalDensity.current.fontScale
+        if (labels.size <= 3 && maxWidth >= 255.dp * scale) {
+            ReportTabs(labels, selection) { set(choices.getOrNull(it - 1)) }
+        } else {
+            val cols = if (maxWidth >= 314.dp * scale && labels.size % 3 == 0) 3 else 2
+            AdaptiveColumns(columns = cols, minCell = 96.dp) {
+                labels.forEachIndexed { index, title ->
+                    ReportTextButton(title, Modifier.weight(1f), emphasized = index == selection) {
+                        set(choices.getOrNull(index - 1))
+                    }
+                }
+            }
+        }
+    }
 }
