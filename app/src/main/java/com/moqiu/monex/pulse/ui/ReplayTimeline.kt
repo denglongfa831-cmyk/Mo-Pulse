@@ -102,7 +102,7 @@ private fun SelectionTrack(
         }
     }) {
         Box(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 3.dp)) {
-            Filmstrip(uri, range.duration, (maxWidth / 54.dp).roundToInt().coerceIn(4, 14))
+            Filmstrip(uri, range.duration, (this@BoxWithConstraints.maxWidth / 54.dp).roundToInt().coerceIn(4, 14))
         }
         Canvas(Modifier.matchParentSize()) {
             val inset = 10.dp.toPx()
