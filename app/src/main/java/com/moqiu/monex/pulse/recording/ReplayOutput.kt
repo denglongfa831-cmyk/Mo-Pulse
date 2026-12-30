@@ -1,13 +1,8 @@
 package com.moqiu.monex.pulse.recording
 
-import android.content.ContentValues
 import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaFormat
-import android.media.MediaMuxer
-import android.net.Uri
-import android.os.Environment
-import android.provider.MediaStore.Video.Media
 import android.widget.Toast
 import java.io.Closeable
 import java.io.IOException
@@ -123,54 +118,22 @@ internal class ReplayOutput(context: Context, val seconds: Long) : Closeable {
     }
 
     private fun publish(clip: ReplayRing.Clip, video: MediaFormat, audio: MediaFormat?, game: String?): Long {
-        if (Environment.getExternalStorageDirectory().usableSpace < clip.sizeBytes * 103 / 100 + VideoBudget.margin) throw IOException("Low storage")
-        val resolver = app.contentResolver
-        val values = ContentValues().apply {
-            val suffix = game?.let { "_$it" }.orEmpty()
-            put(Media.DISPLAY_NAME, "MoPulse_Replay_${System.currentTimeMillis()}$suffix.mp4")
-            put(Media.MIME_TYPE, "video/mp4")
-            put(Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/MoPulse")
-            put(Media.IS_PENDING, 1)
-        }
-        val pending = app.getSharedPreferences("replay_pending", 0)
-        val uri = checkNotNull(resolver.insert(Media.EXTERNAL_CONTENT_URI, values))
-        try {
-            check(pending.edit().putString("uri", uri.toString()).commit())
-            checkNotNull(resolver.openFileDescriptor(uri, "rw")).use { fd ->
-                val muxer = MediaMuxer(fd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                try {
-                    val v = muxer.addTrack(video)
-                    val a = audio?.let { muxer.addTrack(it) }
-                    muxer.start()
-                    val data = exportBuffer(maxOf(128 * 1024, clip.largest))
-                    val info = MediaCodec.BufferInfo()
-                    clip.readSamples(data) { frame, offset ->
-                        if (cancelled) throw IOException("Task removed")
-                        val track = if (frame.video) v else a ?: return@readSamples
-                        info.set(offset, frame.size, frame.pts - clip.origin,
-                            if (frame.key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
-                        muxer.writeSampleData(track, data, info)
-                    }
-                    muxer.stop()
-                } finally {
-                    muxer.release()
-                }
+        return ReplayFiles.publish(app, game, clip.sizeBytes * 103 / 100, {
+            if (cancelled) throw IOException("Task removed")
+        }) { muxer ->
+            val v = muxer.addTrack(video)
+            val a = audio?.let { muxer.addTrack(it) }
+            muxer.start()
+            val data = exportBuffer(maxOf(128 * 1024, clip.largest))
+            val info = MediaCodec.BufferInfo()
+            clip.readSamples(data) { frame, offset ->
+                if (cancelled) throw IOException("Task removed")
+                val track = if (frame.video) v else a ?: return@readSamples
+                info.set(offset, frame.size, frame.pts - clip.origin,
+                    if (frame.key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                muxer.writeSampleData(track, data, info)
             }
-            val duration = android.media.MediaMetadataRetriever().use {
-                it.setDataSource(app, uri)
-                it.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-            }
-            check(duration != null && duration > 0)
-            values.clear()
-            values.put(Media.IS_PENDING, 0)
-            check(!cancelled && resolver.update(uri, values, null, null) == 1)
-            return duration
-        } catch (e: Exception) {
-            resolver.delete(uri, null, null)
-            throw e
-        } finally {
-            pending.edit().remove("uri").apply()
-        }
+        }.second
     }
 
     fun cancel() { cancelled = true }
@@ -197,15 +160,7 @@ internal class ReplayOutput(context: Context, val seconds: Long) : Closeable {
 
         fun recover(context: Context) {
             val app = context.applicationContext
-            exports.execute {
-                runCatching {
-                    val pending = app.getSharedPreferences("replay_pending", 0)
-                    val uri = pending.getString("uri", null) ?: return@execute
-                    app.contentResolver.delete(Uri.parse(uri),
-                        "${Media.IS_PENDING}=1 AND ${Media.OWNER_PACKAGE_NAME}=?", arrayOf(app.packageName))
-                    pending.edit().remove("uri").apply()
-                }
-            }
+            exports.execute { runCatching { ReplayFiles.recover(app) } }
         }
     }
 }

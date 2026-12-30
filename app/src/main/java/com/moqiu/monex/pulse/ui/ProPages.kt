@@ -61,58 +61,6 @@ internal fun CapabilitiesPage(mode: WorkMode, manager: PermissionManager, permis
 }
 
 @Composable
-internal fun HardwarePanel() {
-    val state by MonitorRuntime.state.pageState(numbers = true)
-    val caps by DeviceAbilities.sources.pageState()
-    val h = state.hardware.takeIf { state.running }
-    fun has(source: Source) = caps.second[source] in listOf(Support.Yes,Support.Missing)
-    val clock = has(Source.Clock)
-    val loads = has(Source.Cores)
-    val indices = remember(h?.online,h?.clocks?.keys,h?.loads?.keys) {
-        val count = maxOf(Runtime.getRuntime().availableProcessors(),
-            (listOfNotNull(h?.online?.maxOrNull(),h?.clocks?.keys?.maxOrNull(),h?.loads?.keys?.maxOrNull()).maxOrNull() ?: -1)+1)
-        (0 until count.coerceAtMost(256)).toList()
-    }
-    Module("CPU",listOf(Build.SOC_MODEL,indices.size.toString()+" 核",Build.SUPPORTED_ABIS.firstOrNull().orEmpty())
-        .filter { it.isNotBlank() && it != "unknown" }.joinToString(" · ")) {
-        if (has(Source.Cpu)) InfoRow("整机负载",h?.cpu.number(1)?.plus(" %") ?: "—",highlighted = true)
-        if (has(Source.CpuTemp)) InfoRow("CPU 温度",h?.cpuC.number(1)?.plus(" ℃") ?: "—")
-        if (h != null && (clock || loads)) {
-            fun speed(i: Int) = if (h.online?.contains(i) == false) "离线" else h.clocks[i].number(0)?.plus(" MHz") ?: "—"
-            if (loads) for (i in indices) {
-                val load = h.loads[i]
-                InfoRow("核心 $i",listOfNotNull(if (clock) speed(i) else null,load.number(0)?.plus(" %")).joinToString(" · ").ifEmpty { "—" })
-                if (h.online?.contains(i) != false) Meter(((load ?: 0.0)/100).toFloat())
-            } else for (row in indices.chunked(2)) {
-                AdaptiveColumns(minCell = 125.dp) {
-                    for (i in row) Column(Modifier.weight(1f)) {
-                        Caption("核心 $i")
-                        Txt(speed(i),Type.Label)
-                    }
-                }
-            }
-        }
-    }
-    if (state.running && (has(Source.Gpu) || has(Source.GpuClock) || has(Source.GpuTemp) || h?.model != null))
-        Module("GPU",h?.model) {
-            if (has(Source.Gpu)) {
-                InfoRow("实时负载",h?.gpu.number(1)?.plus(" %") ?: "—",highlighted = true)
-                Meter(((h?.gpu ?: 0.0)/100).toFloat())
-            }
-            if (has(Source.GpuClock)) InfoRow("当前频率",h?.gpuMHz.number(0)?.plus(" MHz") ?: "—")
-            h?.gpuMax?.let { InfoRow("频率上限",it.number(0)+" MHz") }
-            if (has(Source.GpuTemp)) InfoRow("GPU 温度",h?.gpuC.number(1)?.plus(" ℃") ?: "—")
-        }
-    if (h != null) Module("内存") {
-        h.used?.let { InfoRow("使用率",it.number(1)+" %"); Meter((it/100).toFloat()) }
-        h.total?.let { InfoRow("可用 / 总量",listOf(h.available.number(0) ?: "—",it.number(0)).joinToString(" / ")+" MiB") }
-        if (has(Source.Pss)) InfoRow("前台应用 PSS",h.pss.number(0)?.plus(" MiB") ?: "—")
-        state.peakPss?.let { InfoRow("本次峰值 PSS",it.number(0)+" MiB") }
-        h.self?.let { InfoRow("MoPulse PSS",it.number(0)+" MiB") }
-    }
-}
-
-@Composable
 internal fun EfficiencyPanel() {
     val state by MonitorRuntime.state.pageState(numbers = true)
     val recent = state.recentEnergy?.takeIf {

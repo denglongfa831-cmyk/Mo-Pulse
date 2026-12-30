@@ -1,0 +1,247 @@
+package com.moqiu.monex.pulse.recording
+
+import android.content.Context
+import android.media.*
+import android.media.MediaCodec.*
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.MediaStore.Video.Media
+import kotlinx.coroutines.*
+import java.nio.ByteBuffer
+
+private inline fun <T> Context.extract(uri: Uri, block: (MediaExtractor) -> T): T {
+    val input = MediaExtractor()
+    try {
+        input.setDataSource(this, uri, null)
+        return block(input)
+    } finally {
+        input.release()
+    }
+}
+
+private fun MediaExtractor.track(prefix: String) = (0 until trackCount).firstOrNull {
+    getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith(prefix) == true
+}
+
+private fun MediaFormat.int(key: String, fallback: Int) = getNumber(key, fallback).toInt()
+
+private val trimWorker = Dispatchers.IO.limitedParallelism(1)
+
+internal suspend fun Context.trimReplay(uri: Uri, range: ClipRange, progress: (Int) -> Unit): Uri =
+    withContext(trimWorker) {
+        val job = currentCoroutineContext().job
+        val game = contentResolver.query(uri, arrayOf(Media.DISPLAY_NAME), null, null, null)?.use {
+            check(it.moveToFirst())
+            replayIdentity(it.getString(0))?.second
+        }
+        extract(uri) { video ->
+            val index = checkNotNull(video.track("video/"))
+            val format = video.getTrackFormat(index)
+            video.selectTrack(index)
+            video.seekTo(range.startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            val copy = range.canCopy(video.sampleTime) && video.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+            if (!copy) video.seekTo(range.startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val bitrate = format.int(MediaFormat.KEY_BIT_RATE, 16_000_000).coerceIn(1_000_000, 120_000_000)
+            val estimate = (bitrate + 256_000L) * range.length / 8000
+            ReplayFiles.publish(this@trimReplay, game, estimate, { job.ensureActive() }) { muxer ->
+                muxer.setOrientationHint(format.int(MediaFormat.KEY_ROTATION, 0))
+                extract(uri) { audio ->
+                    val output = ClipWriter(muxer, audio, range, progress)
+                    if (copy) {
+                        output.start(format, video.sampleTime)
+                        while (video.sampleTime in 0 until range.endUs) {
+                            job.ensureActive()
+                            output.copyFrame(video)
+                            if (!video.advance()) break
+                        }
+                    } else {
+                        encodeSelection(video, format, bitrate, range, output, job)
+                    }
+                    job.ensureActive()
+                    output.finish()
+                }
+            }.first
+        }
+    }
+
+/** Interleave the untouched AAC packets with either copied or newly encoded video.
+ * Both tracks use the first retained video PTS, including when the first AAC packet is later. */
+private class ClipWriter(
+    private val muxer: MediaMuxer, private val audio: MediaExtractor,
+    private val range: ClipRange, private val progress: (Int) -> Unit,
+) {
+    private var videoTrack = -1
+    private var audioTrack = -1
+    private var origin = -1L
+    private var last = -1L
+    private var percent = -1
+    private var packet = ByteBuffer.allocateDirect(128 * 1024)
+    private val info = BufferInfo()
+
+    fun start(format: MediaFormat, firstUs: Long) {
+        check(firstUs in 0 until range.endUs)
+        origin = firstUs
+        videoTrack = muxer.addTrack(format)
+        audio.track("audio/")?.let {
+            audio.selectTrack(it)
+            audio.seekTo(origin, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            while (audio.sampleTime in 0 until origin && audio.advance()) { /* skip partial AAC */ }
+            if (audio.sampleTime in origin until range.endUs) audioTrack = muxer.addTrack(audio.getTrackFormat(it))
+        }
+        muxer.start()
+    }
+
+    private fun copy(input: MediaExtractor, track: Int) {
+        val bytes = input.sampleSize
+        check(bytes in 1..(16L shl 20))
+        if (packet.capacity() < bytes) packet = ByteBuffer.allocateDirect(bytes.toInt())
+        packet.clear()
+        check(input.readSampleData(packet, 0) == bytes.toInt())
+        info.set(0, bytes.toInt(), input.sampleTime - origin,
+            if (input.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) BUFFER_FLAG_KEY_FRAME else 0)
+        muxer.writeSampleData(track, packet, info)
+    }
+
+    private fun pumpAudio(untilUs: Long) {
+        if (audioTrack < 0) return
+        while (audio.sampleTime in origin until minOf(untilUs, range.endUs)) {
+            copy(audio, audioTrack)
+            if (!audio.advance()) break
+        }
+    }
+
+    private fun beforeFrame(pts: Long) {
+        check(pts in origin until range.endUs && pts > last)
+        pumpAudio(pts)
+        last = pts
+        val now = ((pts - origin) * 100 / (range.endUs - origin)).toInt()
+        if (percent != now) {
+            percent = now
+            progress(now)
+        }
+    }
+
+    fun copyFrame(video: MediaExtractor) {
+        beforeFrame(video.sampleTime)
+        copy(video, videoTrack)
+    }
+
+    fun encoded(buffer: ByteBuffer, frame: BufferInfo) {
+        beforeFrame(frame.presentationTimeUs)
+        frame.presentationTimeUs -= origin
+        frame.flags = frame.flags and BUFFER_FLAG_KEY_FRAME
+        muxer.writeSampleData(videoTrack, buffer, frame)
+    }
+
+    fun finish() {
+        check(last >= 0)
+        pumpAudio(range.endUs)
+        // MPEG-4 muxer uses a zero-sized EOS packet to set the last sample's duration.
+        info.set(0, 0, range.endUs - origin, BUFFER_FLAG_END_OF_STREAM)
+        muxer.writeSampleData(videoTrack, packet, info)
+    }
+}
+
+private inline fun <T> MediaCodec.managed(block: (MediaCodec) -> T): T {
+    try { return block(this) } finally { release() }
+}
+
+private fun encodeSelection(
+    video: MediaExtractor, format: MediaFormat, bitrate: Int, range: ClipRange, output: ClipWriter, job: Job,
+) {
+    val mime = checkNotNull(format.getString(MediaFormat.KEY_MIME))
+    val target = MediaFormat.createVideoFormat(mime, format.getInteger(MediaFormat.KEY_WIDTH),
+        format.getInteger(MediaFormat.KEY_HEIGHT)).apply {
+        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+        setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+        setInteger(MediaFormat.KEY_FRAME_RATE, format.int(MediaFormat.KEY_FRAME_RATE, 60).coerceIn(1, 240))
+        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+        for (key in listOf(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.KEY_COLOR_RANGE, MediaFormat.KEY_COLOR_TRANSFER))
+            if (format.containsKey(key)) setInteger(key, format.getInteger(key))
+    }
+    // Preserve orientation in the MP4 matrix only. The decoder must not rotate pixels as well.
+    format.setInteger(MediaFormat.KEY_ROTATION, 0)
+    format.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
+    MediaCodec.createEncoderByType(mime).managed { encoder ->
+        encoder.configure(target, null, null, CONFIGURE_FLAG_ENCODE)
+        val surface = encoder.createInputSurface()
+        try {
+            encoder.start()
+            MediaCodec.createDecoderByType(mime).managed { decoder ->
+                decoder.configure(format, surface, null, 0)
+                decoder.start()
+                transcode(video, range, decoder, encoder, output, job)
+            }
+        } finally {
+            surface.release()
+        }
+    }
+}
+
+private fun transcode(
+    video: MediaExtractor, range: ClipRange, decoder: MediaCodec, encoder: MediaCodec,
+    output: ClipWriter, job: Job,
+) {
+    val decoded = BufferInfo()
+    val encoded = BufferInfo()
+    var exhausted = false
+    var drained = false
+    var started = false
+    var firstUs = -1L
+    var activity = SystemClock.elapsedRealtime()
+    while (true) {
+        job.ensureActive()
+        check(SystemClock.elapsedRealtime() - activity < 15_000) { "Codec timeout" }
+        val out = encoder.dequeueOutputBuffer(encoded, if (drained) 5_000L else 0L)
+        if (out >= 0) {
+            val eos = encoded.flags and BUFFER_FLAG_END_OF_STREAM != 0
+            try {
+                if (encoded.size > 0 && encoded.flags and BUFFER_FLAG_CODEC_CONFIG == 0) {
+                    if (!started) {
+                        check(encoded.flags and BUFFER_FLAG_KEY_FRAME != 0)
+                        output.start(encoder.outputFormat, firstUs)
+                        started = true
+                    }
+                    output.encoded(checkNotNull(encoder.getOutputBuffer(out)), encoded)
+                }
+            } finally {
+                encoder.releaseOutputBuffer(out, false)
+            }
+            activity = SystemClock.elapsedRealtime()
+            if (eos) return
+            continue
+        }
+        if (drained) continue
+        if (!exhausted) {
+            val slot = decoder.dequeueInputBuffer(0)
+            if (slot >= 0) {
+                val pts = video.sampleTime
+                if (pts !in 0 until range.endUs) {
+                    decoder.queueInputBuffer(slot, 0, 0, 0, BUFFER_FLAG_END_OF_STREAM)
+                    exhausted = true
+                } else {
+                    val input = checkNotNull(decoder.getInputBuffer(slot))
+                    val size = video.readSampleData(input, 0)
+                    check(size > 0)
+                    decoder.queueInputBuffer(slot, 0, size, pts, 0)
+                    video.advance()
+                }
+                activity = SystemClock.elapsedRealtime()
+            }
+        }
+        val frame = decoder.dequeueOutputBuffer(decoded, 2_000)
+        if (frame >= 0) {
+            val pts = decoded.presentationTimeUs
+            if (decoded.size > 0 && pts in range.startUs until range.endUs) {
+                if (firstUs == -1L) firstUs = pts
+                decoder.releaseOutputBuffer(frame, pts * 1000L)
+            } else decoder.releaseOutputBuffer(frame, false)
+            if (decoded.flags and BUFFER_FLAG_END_OF_STREAM != 0) {
+                drained = true
+                encoder.signalEndOfInputStream()
+            }
+            activity = SystemClock.elapsedRealtime()
+        }
+    }
+}

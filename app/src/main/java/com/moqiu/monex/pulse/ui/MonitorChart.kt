@@ -107,13 +107,13 @@ internal fun MonitorChart(openFull: (() -> Unit)? = null) {
 }
 
 @Composable
-internal fun LivePlot(metric: ChartMetric, span: Int, compact: Boolean) {
+internal fun LivePlot(metric: ChartMetric, span: Int, compact: Boolean, core: Int? = null) {
     val samples by MonitorRuntime.chart.pageState()
     val clock = MonitorRuntime.state.pageState()
     val startedAt = clock.field { it.startedAt }
     val seconds = clock.field { it.seconds }
     val endpoint = maxOf(seconds.toDouble(), samples.lastOrNull()?.let { it.elapsedNs / 1e9 - startedAt / 1e3 } ?: 0.0)
-    val points = remember(samples, metric, startedAt) {
+    val points = remember(samples, metric, startedAt, core) {
         samples.asSequence().filter { if (metric == ChartMetric.Fps || metric == ChartMetric.Time) it.frameAttempt else it.powerAttempt }.map { s ->
             val timestamp = when (metric) {
                 ChartMetric.Temperature -> s.temperatureAtNs
@@ -135,7 +135,17 @@ internal fun LivePlot(metric: ChartMetric, span: Int, compact: Boolean) {
                 ChartMetric.Current -> PlotPoint(at, s.currentMa, "current")
                 ChartMetric.Voltage -> PlotPoint(at, s.voltageV, "voltage")
                 ChartMetric.Efficiency -> PlotPoint(at, s.perWatt, s.target?.packageName)
-                else -> PlotPoint((s.hardware?.at ?: s.elapsedNs)/1e9 - startedAt/1e3,metric.read(s.hardware),metric.name)
+                else -> {
+                    val h = s.hardware
+                    val value = when {
+                        core == null -> metric.read(h)
+                        h?.online?.contains(core) == false -> null
+                        metric == ChartMetric.Clock -> h?.clocks?.get(core)
+                        else -> h?.loads?.get(core)
+                    }
+                    PlotPoint((h?.at ?: s.elapsedNs)/1e9 - startedAt/1e3, value,
+                        if (metric == ChartMetric.Pss) "Pss/${h?.pkg}" else metric.name)
+                }
             }
         }.sortedBy(PlotPoint::seconds).toList()
     }
