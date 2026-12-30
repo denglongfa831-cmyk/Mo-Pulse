@@ -1,0 +1,33 @@
+name: Upload verified MoPulse 2.2.4 to draft
+on:
+  push:
+    branches: [publish-mopulse-228]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Verify the signed main artifact and upload only to the 2.2.4 draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/52687313203" --jq '[.head_branch,.head_sha,.conclusion]|join(" ")')" = "main 84b47f7b8c527680b3ac126c1f96c670d78b8ed5 success"
+          test "$(gh api "repos/$GH_REPO/releases/503474660" --jq 'select(.draft)|.tag_name')" = v2.2.4
+          gh run download 52687313203 -n MoPulse-ARM64 -D signed
+          apk=signed/MoPulse-2.2.4.apk
+          echo "d67e9c73918c998d540033ed73813ff4c98cd4e67306dc5670391aaab34daab2  $apk" | sha256sum -c -
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs "$apk" > cert.txt
+          grep -F 'certificate SHA-256 digest: 62b7df24237b3e451aaafb3665c474a4abbf969ff9124e6bded14bcb2cb8bc94' cert.txt
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt" dump badging "$apk" > info.txt
+          grep "^package: name='com.moqiu.monex.pulse' versionCode='228' versionName='2.2.4'" info.txt
+          grep -x "native-code: 'arm64-v8a'" info.txt
+          gh release upload v2.2.4 "$apk"
+          gh release download v2.2.4 -p MoPulse-2.2.4.apk -D check
+          cmp "$apk" check/MoPulse-2.2.4.apk
