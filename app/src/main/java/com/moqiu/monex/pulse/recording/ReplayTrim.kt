@@ -173,8 +173,14 @@ private fun encodeSelection(
             if (format.containsKey(key)) setInteger(key, format.getInteger(key))
     }
     // Preserve orientation in the MP4 matrix only. The decoder must not rotate pixels as well.
-    format.setInteger(MediaFormat.KEY_ROTATION, 0)
-    format.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
+    // Supply parameter sets in-band with the first sync sample. This bypasses
+    // automatic CSD queuing, which can fail before the first input slot on API 37.
+    val headers = listOf("csd-0", "csd-1", "csd-2").mapNotNull { format.getByteBuffer(it)?.duplicate() }
+    val source = MediaFormat.createVideoFormat(mime, width, height).apply {
+        setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
+        val size = format.int(MediaFormat.KEY_MAX_INPUT_SIZE, 0)
+        if (size > 0) setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.addExact(size, headers.sumOf { it.remaining() }))
+    }
     fun openEncoder(type: String): MediaCodec {
         val config = target(type)
         val encoder = MediaCodec.createEncoderByType(type)
@@ -199,9 +205,9 @@ private fun encodeSelection(
             TrimSurface().use { bridge ->
                 val destination = bridge.connect(surface, width, height)
                 MediaCodec.createDecoderByType(mime).managed { decoder ->
-                    decoder.configure(format, destination, null, 0)
+                    decoder.configure(source, destination, null, 0)
                     decoder.start()
-                    transcode(video, range, decoder, encoder, bridge, output, job)
+                    transcode(video, range, decoder, encoder, bridge, output, job, headers)
                 }
             }
         } finally {
@@ -212,10 +218,11 @@ private fun encodeSelection(
 
 private fun transcode(
     video: MediaExtractor, range: ClipRange, decoder: MediaCodec, encoder: MediaCodec,
-    bridge: TrimSurface, output: ClipWriter, job: Job,
+    bridge: TrimSurface, output: ClipWriter, job: Job, headers: List<ByteBuffer>,
 ) {
     val decoded = BufferInfo()
     val encoded = BufferInfo()
+    var firstInput = true
     var exhausted = false
     var drained = false
     var started = false
@@ -258,9 +265,14 @@ private fun transcode(
                     exhausted = true
                 } else {
                     val input = checkNotNull(decoder.getInputBuffer(slot))
-                    val size = video.readSampleData(input, 0)
+                    if (firstInput) {
+                        headers.forEach { input.put(it) }
+                        firstInput = false
+                    }
+                    val prefix = input.position()
+                    val size = video.readSampleData(input, prefix)
                     check(size > 0)
-                    decoder.queueInputBuffer(slot, 0, size, pts, 0)
+                    decoder.queueInputBuffer(slot, 0, prefix + size, pts, 0)
                     video.advance()
                 }
                 activity = SystemClock.elapsedRealtime()
