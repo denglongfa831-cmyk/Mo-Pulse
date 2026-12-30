@@ -16,11 +16,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GH_REPO/actions/runs/52688942749" --jq '[.head_branch,.head_sha,.conclusion]|join(" ")')" = "main c1332a3288a684572fd97db36a7b7b054e24fff6 success"
+          test "$(gh api "repos/$GH_REPO/actions/runs/52787082216" --jq '[.head_branch,.head_sha,.conclusion]|join(" ")')" = "main 99ce2b6fbd83250ed6f9d8204714e33d825d7f11 success"
           test "$(gh api "repos/$GH_REPO/releases/503474660" --jq 'select(.draft)|.tag_name')" = v2.2.4
-          gh run download 52688942749 -n MoPulse-ARM64 -D signed
+          gh run download 52787082216 -n MoPulse-ARM64 -D signed
           apk=signed/MoPulse-2.2.4.apk
-          echo "8992f0235cfe2240021180cd9d5ea5150067b4be21357ad39559316a12594d97  $apk" | sha256sum -c -
+          echo "dab24993163eb762f5a31f92d3b93923616c24538f9133c791e0dcd1a68529b1  $apk" | sha256sum -c -
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$tools/apksigner" verify --print-certs "$apk" > cert.txt
           grep -F 'certificate SHA-256 digest: 62b7df24237b3e451aaafb3665c474a4abbf969ff9124e6bded14bcb2cb8bc94' cert.txt
@@ -28,7 +28,7 @@ jobs:
           "$tools/aapt" dump badging "$apk" > info.txt
           grep "^package: name='com.moqiu.monex.pulse' versionCode='228' versionName='2.2.4'" info.txt
           grep -x "native-code: 'arm64-v8a'" info.txt
-          test "$(gh api "repos/$GH_REPO/releases/503474660" --jq 'select(.draft and .tag_name=="v2.2.4")|.assets[]|select(.name=="MoPulse-2.2.4.apk")|.digest')" = "sha256:d67e9c73918c998d540033ed73813ff4c98cd4e67306dc5670391aaab34daab2"
+          test "$(gh api "repos/$GH_REPO/releases/503474660" --jq 'select(.draft and .tag_name=="v2.2.4")|.assets[]|select(.name=="MoPulse-2.2.4.apk")|.digest')" = "sha256:8992f0235cfe2240021180cd9d5ea5150067b4be21357ad39559316a12594d97"
           gh release upload v2.2.4 "$apk" --clobber
           gh release download v2.2.4 -p MoPulse-2.2.4.apk -D check
           cmp "$apk" check/MoPulse-2.2.4.apk
