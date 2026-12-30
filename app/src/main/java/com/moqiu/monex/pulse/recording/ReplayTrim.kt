@@ -27,6 +27,15 @@ private fun MediaFormat.int(key: String, fallback: Int) = getNumber(key, fallbac
 
 private val trimWorker = Dispatchers.IO.limitedParallelism(1)
 
+internal suspend fun Context.previousSync(uri: Uri, timeMs: Int): Int = withContext(trimWorker) {
+    extract(uri) { input ->
+        input.selectTrack(checkNotNull(input.track("video/")))
+        input.seekTo(timeMs * 1000L + 999, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        check(input.sampleTime >= 0 && input.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
+        (input.sampleTime / 1000L).toInt()
+    }
+}
+
 internal suspend fun Context.trimReplay(uri: Uri, range: ClipRange, progress: (Int) -> Unit): Uri =
     withContext(trimWorker) {
         val job = currentCoroutineContext().job
@@ -41,7 +50,11 @@ internal suspend fun Context.trimReplay(uri: Uri, range: ClipRange, progress: (I
             video.seekTo(range.startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             val copy = range.canCopy(video.sampleTime) && video.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
             if (!copy) video.seekTo(range.startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            val bitrate = format.int(MediaFormat.KEY_BIT_RATE, 16_000_000).coerceIn(1_000_000, 120_000_000)
+            val fileRate = contentResolver.openAssetFileDescriptor(uri, "r")?.use {
+                (it.length * 8000L / range.duration).coerceIn(0, 120_000_000).toInt()
+            } ?: 0
+            val bitrate = (format.int(MediaFormat.KEY_BIT_RATE, 0).takeIf { it > 0 }
+                ?: fileRate.takeIf { it > 0 } ?: 16_000_000).coerceIn(1_000_000, 120_000_000)
             val estimate = (bitrate + 256_000L) * range.length / 8000
             ReplayFiles.publish(this@trimReplay, game, estimate, { job.ensureActive() }) { muxer ->
                 muxer.setOrientationHint(format.int(MediaFormat.KEY_ROTATION, 0))
@@ -72,15 +85,14 @@ private class ClipWriter(
 ) {
     private var videoTrack = -1
     private var audioTrack = -1
-    private var origin = -1L
-    private var last = -1L
+    private lateinit var timeline: ClipTimeline
+    private val origin get() = timeline.origin
     private var percent = -1
     private var packet = ByteBuffer.allocateDirect(128 * 1024)
     private val info = BufferInfo()
 
     fun start(format: MediaFormat, firstUs: Long) {
-        check(firstUs in 0 until range.endUs)
-        origin = firstUs
+        timeline = ClipTimeline(firstUs, range.endUs)
         videoTrack = muxer.addTrack(format)
         audio.track("audio/")?.let {
             audio.selectTrack(it)
@@ -97,7 +109,7 @@ private class ClipWriter(
         if (packet.capacity() < bytes) packet = ByteBuffer.allocateDirect(bytes.toInt())
         packet.clear()
         check(input.readSampleData(packet, 0) == bytes.toInt())
-        info.set(0, bytes.toInt(), input.sampleTime - origin,
+        info.set(0, bytes.toInt(), timeline.offset(input.sampleTime),
             if (input.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) BUFFER_FLAG_KEY_FRAME else 0)
         muxer.writeSampleData(track, packet, info)
     }
@@ -111,10 +123,8 @@ private class ClipWriter(
     }
 
     private fun beforeFrame(pts: Long) {
-        check(pts in origin until range.endUs && pts > last)
+        val now = timeline.video(pts)
         pumpAudio(pts)
-        last = pts
-        val now = ((pts - origin) * 100 / (range.endUs - origin)).toInt()
         if (percent != now) {
             percent = now
             progress(now)
@@ -127,14 +137,15 @@ private class ClipWriter(
     }
 
     fun encoded(buffer: ByteBuffer, frame: BufferInfo) {
-        beforeFrame(frame.presentationTimeUs)
-        frame.presentationTimeUs -= origin
+        val pts = timeline.sourceTime(frame.presentationTimeUs)
+        beforeFrame(pts)
+        frame.presentationTimeUs = timeline.offset(pts)
         frame.flags = frame.flags and BUFFER_FLAG_KEY_FRAME
         muxer.writeSampleData(videoTrack, buffer, frame)
     }
 
     fun finish() {
-        check(last >= 0)
+        check(percent >= 0)
         pumpAudio(range.endUs)
         // MPEG-4 muxer uses a zero-sized EOS packet to set the last sample's duration.
         info.set(0, 0, range.endUs - origin, BUFFER_FLAG_END_OF_STREAM)
@@ -189,6 +200,7 @@ private fun transcode(
     var drained = false
     var started = false
     var firstUs = -1L
+    var pendingFrames = 0
     var activity = SystemClock.elapsedRealtime()
     while (true) {
         job.ensureActive()
@@ -204,12 +216,16 @@ private fun transcode(
                         started = true
                     }
                     output.encoded(checkNotNull(encoder.getOutputBuffer(out)), encoded)
+                    pendingFrames--
                 }
             } finally {
                 encoder.releaseOutputBuffer(out, false)
             }
             activity = SystemClock.elapsedRealtime()
-            if (eos) return
+            if (eos) {
+                check(pendingFrames == 0 && started) { "Incomplete video" }
+                return
+            }
             continue
         }
         if (drained) continue
@@ -236,6 +252,7 @@ private fun transcode(
             if (decoded.size > 0 && pts in range.startUs until range.endUs) {
                 if (firstUs == -1L) firstUs = pts
                 decoder.releaseOutputBuffer(frame, pts * 1000L)
+                pendingFrames++
             } else decoder.releaseOutputBuffer(frame, false)
             if (decoded.flags and BUFFER_FLAG_END_OF_STREAM != 0) {
                 drained = true

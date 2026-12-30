@@ -27,7 +27,20 @@ class ClipRangeTest {
     @Test fun highRatePacketTimesUseOneOrigin() {
         val clip = ClipRange(120_000, 34567, 111111)
         val first = (0L..14400).first { it * 1000000 / 120 >= clip.startUs } * 1000000 / 120
+        val timeline = ClipTimeline(first, clip.endUs)
         assertTrue(first - clip.startUs in 0..8333)
+        assertEquals(0, timeline.video(timeline.sourceTime(100L)))
+        assertEquals(0L, timeline.offset(first))
+        val audio = (first / 21333 + 1) * 21333
+        assertEquals(audio - first, timeline.offset(audio))
+        for (i in 1..9000) {
+            val elapsed = i * 1000000L / 120
+            val pts = timeline.sourceTime(100L + elapsed)
+            assertEquals(elapsed, timeline.offset(pts))
+            assertTrue(timeline.video(pts) in 0..99)
+        }
+        assertThrows(IllegalStateException::class.java) { timeline.video(first) }
+        assertThrows(IllegalArgumentException::class.java) { timeline.offset(clip.endUs) }
         assertEquals("01:16.544", clipTime(clip.length))
         assertEquals("00:00.010", clipTime(10))
         assertEquals("02:00.000", clipTime(clip.duration))
