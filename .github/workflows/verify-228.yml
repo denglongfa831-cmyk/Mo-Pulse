@@ -25,7 +25,8 @@ jobs:
         run: |
           set -eu
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-          sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+          timeout 80 sudo apt-get update -qq || true
+          sudo apt-get install -y ffmpeg
           sdkmanager 'platforms;android-37.1' 'build-tools;37.0.0' > "$RUNNER_TEMP/sdk-compile.log"
           mkdir -p app/src/debug/assets
           ffmpeg -v error -f lavfi -i testsrc2=size=640x360:rate=60 -f lavfi -i sine=frequency=800 -t 4 -c:v libx264 -bf 0 -g 60 -sc_threshold 0 -c:a aac app/src/debug/assets/normal.mp4
@@ -103,11 +104,13 @@ jobs:
               ffmpeg -v error -xerror -i "$RUNNER_TEMP/$file.mp4" -f null -
             fi
           done
+          ! grep -q "FATAL EXCEPTION: main" "$RUNNER_TEMP/guest.log" || exit 1
           test ! -e checks/interaction-error
           test -f checks/normal-1000.json && test -f checks/normal-1230.json && test -f checks/high-1000.json
       - name: Check for crashes
         if: always()
         run: |
+          grep -E "AndroidRuntime|CodecException|Codec reported|CCodec.*fail|CCodec.*err|E/MediaCodec|E/ACodec|MoCheck|FATAL" "$RUNNER_TEMP/guest.log" > checks/diagnostic.log || true
           grep -E "ANR in|Displayed com.moqiu|Process: com.moqiu|MoPulse|FATAL|AndroidRuntime|DEBUG +:|am_crash" "$RUNNER_TEMP/guest.log" |tail -100
           tail -40 "$RUNNER_TEMP/avd.log"
           tail -22 "$RUNNER_TEMP/guest.log"
