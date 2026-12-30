@@ -89,7 +89,7 @@ jobs:
           snap adb
           adb shell settings put system font_scale 1.0
           launch video
-          sleep 6
+          sleep 12
           python -u tools/editor-check.py || touch checks/interaction-error
           launch hevc
           for i in $(seq 1 30); do
@@ -110,7 +110,7 @@ jobs:
       - name: Check for crashes
         if: always()
         run: |
-          grep -E "AndroidRuntime|CodecException|Codec reported|CCodec.*fail|CCodec.*err|E/MediaCodec|E/ACodec|MoCheck|FATAL" "$RUNNER_TEMP/guest.log" > checks/diagnostic.log || true
+          grep -E "AndroidRuntime|CodecException|Codec reported|CCodec|Codec2|BufferPool|MediaCodec|E/MediaCodec|E/ACodec|MoCheck|FATAL" "$RUNNER_TEMP/guest.log" > checks/diagnostic.log || true
           grep -E "ANR in|Displayed com.moqiu|Process: com.moqiu|MoPulse|FATAL|AndroidRuntime|DEBUG +:|am_crash" "$RUNNER_TEMP/guest.log" |tail -100
           tail -40 "$RUNNER_TEMP/avd.log"
           tail -22 "$RUNNER_TEMP/guest.log"
