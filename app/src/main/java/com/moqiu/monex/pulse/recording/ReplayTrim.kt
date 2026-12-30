@@ -68,7 +68,22 @@ internal suspend fun Context.trimReplay(uri: Uri, range: ClipRange, progress: (I
                             if (!video.advance()) break
                         }
                     } else {
-                        encodeSelection(video, format, bitrate, range, output, job)
+                        var decoderName = ""
+                        try {
+                            encodeSelection(video, format, bitrate, range, output, job, null) { decoderName = it }
+                        } catch (failure: MediaCodec.CodecException) {
+                            // Retry at most once, while the muxer and audio extractor are untouched.
+                            job.ensureActive()
+                            if (output.started || decoderName.isEmpty()) throw failure
+                            val mime = checkNotNull(format.getString(MediaFormat.KEY_MIME))
+                            val fallback = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS)
+                                .codecInfos.firstOrNull { info ->
+                                    !info.isEncoder && info.isSoftwareOnly && !info.isAlias &&
+                                        info.canonicalName != decoderName && info.supportedTypes.any { it == mime }
+                                } ?: throw failure
+                            video.seekTo(range.startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                            encodeSelection(video, format, bitrate, range, output, job, fallback.name) {}
+                        }
                     }
                     job.ensureActive()
                     output.finish()
@@ -86,6 +101,7 @@ private class ClipWriter(
     private var videoTrack = -1
     private var audioTrack = -1
     private lateinit var timeline: ClipTimeline
+    val started get() = this::timeline.isInitialized
     private val origin get() = timeline.origin
     private var percent = -1
     private var packet = ByteBuffer.allocateDirect(128 * 1024)
@@ -159,6 +175,7 @@ private inline fun <T> MediaCodec.managed(block: (MediaCodec) -> T): T {
 
 private fun encodeSelection(
     video: MediaExtractor, format: MediaFormat, bitrate: Int, range: ClipRange, output: ClipWriter, job: Job,
+    preferredDecoder: String?, onDecoder: (String) -> Unit,
 ) {
     val mime = checkNotNull(format.getString(MediaFormat.KEY_MIME))
     val width = format.getInteger(MediaFormat.KEY_WIDTH)
@@ -173,8 +190,14 @@ private fun encodeSelection(
             if (format.containsKey(key)) setInteger(key, format.getInteger(key))
     }
     // Preserve orientation in the MP4 matrix only. The decoder must not rotate pixels as well.
-    format.setInteger(MediaFormat.KEY_ROTATION, 0)
-    format.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
+    // Supply parameter sets in-band with the first sync sample. This bypasses
+    // automatic CSD queuing, which can fail before the first input slot on API 37.
+    val headers = listOf("csd-0", "csd-1", "csd-2").mapNotNull { format.getByteBuffer(it)?.duplicate() }
+    val source = MediaFormat.createVideoFormat(mime, width, height).apply {
+        setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
+        val size = format.int(MediaFormat.KEY_MAX_INPUT_SIZE, 0)
+        if (size > 0) setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.addExact(size, headers.sumOf { it.remaining() }))
+    }
     fun openEncoder(type: String): MediaCodec {
         val config = target(type)
         val encoder = MediaCodec.createEncoderByType(type)
@@ -198,10 +221,13 @@ private fun encodeSelection(
             encoder.start()
             TrimSurface().use { bridge ->
                 val destination = bridge.connect(surface, width, height)
-                MediaCodec.createDecoderByType(mime).managed { decoder ->
-                    decoder.configure(format, destination, null, 0)
+                val instance = if (preferredDecoder == null) MediaCodec.createDecoderByType(mime)
+                    else MediaCodec.createByCodecName(preferredDecoder)
+                instance.managed { decoder ->
+                    onDecoder(decoder.canonicalName)
+                    decoder.configure(source, destination, null, 0)
                     decoder.start()
-                    transcode(video, range, decoder, encoder, bridge, output, job)
+                    transcode(video, range, decoder, encoder, bridge, output, job, headers)
                 }
             }
         } finally {
@@ -212,10 +238,11 @@ private fun encodeSelection(
 
 private fun transcode(
     video: MediaExtractor, range: ClipRange, decoder: MediaCodec, encoder: MediaCodec,
-    bridge: TrimSurface, output: ClipWriter, job: Job,
+    bridge: TrimSurface, output: ClipWriter, job: Job, headers: List<ByteBuffer>,
 ) {
     val decoded = BufferInfo()
     val encoded = BufferInfo()
+    var firstInput = true
     var exhausted = false
     var drained = false
     var started = false
@@ -258,9 +285,14 @@ private fun transcode(
                     exhausted = true
                 } else {
                     val input = checkNotNull(decoder.getInputBuffer(slot))
-                    val size = video.readSampleData(input, 0)
+                    if (firstInput) {
+                        headers.forEach { input.put(it) }
+                        firstInput = false
+                    }
+                    val prefix = input.position()
+                    val size = video.readSampleData(input, prefix)
                     check(size > 0)
-                    decoder.queueInputBuffer(slot, 0, size, pts, 0)
+                    decoder.queueInputBuffer(slot, 0, prefix + size, pts, 0)
                     video.advance()
                 }
                 activity = SystemClock.elapsedRealtime()
