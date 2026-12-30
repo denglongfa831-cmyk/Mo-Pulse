@@ -64,8 +64,8 @@ jobs:
         run: |
           set -eu
           for i in $(seq 1 40); do
-            if gh run download 52687313203 -n MoPulse-ARM64 -D signed; then break; fi
-            test "$(gh run view 52687313203 --json conclusion --jq .conclusion)" != failure || exit 1
+            if gh run download 52688942749 -n MoPulse-ARM64 -D signed; then break; fi
+            test "$(gh run view 52688942749 --json conclusion --jq .conclusion)" != failure || exit 1
             sleep 15
           done
           sha256sum signed/MoPulse-2.2.4.apk
