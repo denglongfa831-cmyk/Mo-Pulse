@@ -24,6 +24,7 @@ jobs:
       - name: Generate test patterns and compile isolated fixtures
         run: |
           set -eu
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           sudo apt-get update -qq && sudo apt-get install -y ffmpeg
           sdkmanager 'platforms;android-37.1' 'build-tools;37.0.0' > "$RUNNER_TEMP/sdk-compile.log"
           mkdir -p app/src/debug/assets
