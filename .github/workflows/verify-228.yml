@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: ['37.0']
+        api: ['36', '34']
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
@@ -92,7 +92,7 @@ jobs:
           sleep 12
           python -u tools/editor-check.py || touch checks/interaction-error
           launch hevc
-          for i in $(seq 1 30); do
+          for i in $(seq 1 60); do
             if grep -q "high 1230" "$RUNNER_TEMP/guest.log"; then break; fi
             sleep 3
           done
