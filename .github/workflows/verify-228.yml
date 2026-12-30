@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: ['37.0']
+        api: ['37.0', '36', '34']
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
@@ -106,7 +106,7 @@ jobs:
           done
           ! grep -q "FATAL EXCEPTION: main" "$RUNNER_TEMP/guest.log" || exit 1
           test ! -e checks/interaction-error
-          test -f checks/normal-1000.json && test -f checks/normal-1230.json && test -f checks/high-1000.json
+          test -f checks/normal-1000.json && test -f checks/normal-1230.json && test -f checks/high-1000.json && test -f checks/high-1230.json
       - name: Check for crashes
         if: always()
         run: |

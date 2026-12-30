@@ -204,7 +204,7 @@ private fun encodeSelection(
             encoder.start()
             TrimSurface().use { bridge ->
                 val destination = bridge.connect(surface, width, height)
-                MediaCodec.createByCodecName(if (mime == "video/avc") "c2.android.avc.decoder" else "c2.android.hevc.decoder").managed { decoder ->
+                MediaCodec.createDecoderByType(mime).managed { decoder ->
                     decoder.configure(source, destination, null, 0)
                     decoder.start()
                     transcode(video, range, decoder, encoder, bridge, output, job, headers)
