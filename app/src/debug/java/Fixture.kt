@@ -53,6 +53,16 @@ class Fixture: ComponentActivity() {
                 values.clear()
                 values.put(Media.IS_PENDING,0)
                 resolver.update(source,values,null,null)
+                check(previousSync(source, 1230) in 990..1010)
+                val before = replays(false).size
+                try {
+                    trimReplay(source, ClipRange(4000,0,3300)) { if (it > 8) throw CancellationException("test") }
+                    error("Should cancel")
+                } catch (_: CancellationException) {
+                    check(replays(false).size == before)
+                    check(getSharedPreferences("replay_pending",0).all.isEmpty())
+                    android.util.Log.i("MoCheck", "$file cancellation cleared")
+                }
                 for (start in listOf(1000, 1230)) {
                     try {
                         val result = trimReplay(source, ClipRange(4000,start,3460)) {}

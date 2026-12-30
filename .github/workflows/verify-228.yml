@@ -29,7 +29,7 @@ jobs:
           mkdir -p app/src/debug/assets
           ffmpeg -v error -f lavfi -i testsrc2=size=640x360:rate=60 -f lavfi -i sine=frequency=800 -t 4 -c:v libx264 -bf 0 -g 60 -sc_threshold 0 -c:a aac app/src/debug/assets/normal.mp4
           ffmpeg -v error -f lavfi -i testsrc2=size=2560x1440:rate=120 -f lavfi -i sine=frequency=800 -t 4 -c:v libx265 -preset ultrafast -b:v 48M -x265-params 'bframes=0:keyint=120:scenecut=0:open-gop=0' -tag:v hvc1 -c:a aac app/src/debug/assets/high.mp4
-          ./gradlew -PemulatorAbi=x86_64 :app:assembleDebug
+          ./gradlew -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" -PemulatorAbi=x86_64 :app:assembleDebug
       - name: Start Android API ${{ matrix.api }}
         run: |
           set -eu
@@ -88,14 +88,7 @@ jobs:
           adb shell settings put system font_scale 1.0
           launch video
           sleep 6
-          snap video
-          adb shell input tap 293 79
-          snap editor
-          adb shell input swipe 51 967 174 967 600
-          snap adjust
-          adb shell settings put system accelerometer_rotation 0
-          adb shell settings put system user_rotation 1
-          snap landscape
+          python -u tools/editor-check.py || touch checks/interaction-error
           launch hevc
           for i in $(seq 1 30); do
             if grep -q "high 1230" "$RUNNER_TEMP/guest.log"; then break; fi
@@ -109,6 +102,7 @@ jobs:
               ffmpeg -v error -xerror -i "$RUNNER_TEMP/$file.mp4" -f null -
             fi
           done
+          test ! -e checks/interaction-error
           test -f checks/normal-1000.json && test -f checks/normal-1230.json && test -f checks/high-1000.json
       - name: Check for crashes
         if: always()
