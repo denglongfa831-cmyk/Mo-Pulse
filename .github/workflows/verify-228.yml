@@ -1,0 +1,124 @@
+name: Verify MoPulse 2.2.4 isolated media and layouts
+on:
+  push:
+    branches: [verify-mopulse-228]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ['37.0']
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Generate test patterns and compile isolated fixtures
+        run: |
+          set -eu
+          sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+          sdkmanager 'platforms;android-37.1' 'build-tools;37.0.0' > "$RUNNER_TEMP/sdk-compile.log"
+          mkdir -p app/src/debug/assets
+          ffmpeg -v error -f lavfi -i testsrc2=size=640x360:rate=60 -f lavfi -i sine=frequency=800 -t 4 -c:v libx264 -bf 0 -g 60 -sc_threshold 0 -c:a aac app/src/debug/assets/normal.mp4
+          ffmpeg -v error -f lavfi -i testsrc2=size=2560x1440:rate=120 -f lavfi -i sine=frequency=800 -t 4 -c:v libx265 -preset ultrafast -b:v 48M -x265-params 'bframes=0:keyint=120:scenecut=0:open-gop=0' -tag:v hvc1 -c:a aac app/src/debug/assets/high.mp4
+          ./gradlew -PemulatorAbi=x86_64 :app:assembleDebug
+      - name: Start Android API ${{ matrix.api }}
+        run: |
+          set -eu
+          sudo chmod 666 /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sdkmanager "emulator" "system-images;android-${{ matrix.api }};google_apis;x86_64" > "$RUNNER_TEMP/sdk.log"
+          echo no | avdmanager create avd --force --name pulse --package "system-images;android-${{ matrix.api }};google_apis;x86_64" --device pixel_5
+          avdmanager list avd
+          emulator -list-avds
+          emulator -avd pulse -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader -cores 3 -memory 4096 > "$RUNNER_TEMP/avd.log" 2>&1 &
+          avdpid=$!
+          for i in $(seq 1 60); do
+            if ! kill -0 $avdpid; then tail -50 "$RUNNER_TEMP/avd.log"; exit 1; fi
+            if timeout 5 adb shell getprop sys.boot_completed 2>/dev/null |grep -q 1; then break; fi
+            sleep 3
+          done
+          tail -20 "$RUNNER_TEMP/avd.log"
+          adb shell getprop ro.product.cpu.abilist
+          sleep 25
+          adb root || true
+          adb wait-for-device
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell svc power stayon true
+          adb shell setprop debug.hwui.renderer skiavk || true
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell wm size 540x1200
+          if [ "${{ matrix.api }}" = 34 ]; then
+            adb shell wm density 216
+          else
+            adb shell wm density 232
+          fi
+          mkdir -p checks
+          adb install -r app/build/outputs/apk/debug/app-debug.apk
+          adb logcat -c
+          adb logcat -v brief > "$RUNNER_TEMP/guest.log" &
+          package=com.moqiu.monex.pulse
+          launch() { adb shell am start -S -W -n "$package/.Fixture" --es mode "$1"; sleep 4; }
+          snap() { sleep 2; adb exec-out screencap -p > "checks/$1.png"; adb shell uiautomator dump /data/local/tmp/view.xml; adb pull /data/local/tmp/view.xml "checks/$1.xml"; }
+          launch root
+          snap overview
+          adb shell input tap 110 148
+          snap cpu
+          adb shell input tap 380 148
+          snap gpu
+          adb shell input tap 380 148
+          snap collapsed
+          adb shell settings put system font_scale 1.3
+          launch adb
+          snap adb
+          adb shell settings put system font_scale 1.0
+          launch video
+          sleep 6
+          snap video
+          adb shell input tap 293 79
+          snap editor
+          adb shell input swipe 51 967 174 967 600
+          snap adjust
+          adb shell settings put system accelerometer_rotation 0
+          adb shell settings put system user_rotation 1
+          snap landscape
+          launch hevc
+          for i in $(seq 1 30); do
+            if grep -q "high 1230" "$RUNNER_TEMP/guest.log"; then break; fi
+            sleep 3
+          done
+          grep -E 'MoCheck|FATAL EXCEPTION' "$RUNNER_TEMP/guest.log" | tail -60 || true
+          for file in normal-1000 normal-1230 high-1000 high-1230; do
+            if adb shell run-as "$package" test -f files/$file.mp4; then
+              adb exec-out run-as "$package" cat files/$file.mp4 > "$RUNNER_TEMP/$file.mp4"
+              ffprobe -v error -show_entries stream=codec_name,width,height,start_time,duration,avg_frame_rate -of json "$RUNNER_TEMP/$file.mp4" |tee "checks/$file.json"
+              ffmpeg -v error -xerror -i "$RUNNER_TEMP/$file.mp4" -f null -
+            fi
+          done
+          test -f checks/normal-1000.json && test -f checks/normal-1230.json && test -f checks/high-1000.json
+      - name: Check for crashes
+        if: always()
+        run: |
+          grep -E "ANR in|Displayed com.moqiu|Process: com.moqiu|MoPulse|FATAL|AndroidRuntime|DEBUG +:|am_crash" "$RUNNER_TEMP/guest.log" |tail -100
+          tail -40 "$RUNNER_TEMP/avd.log"
+          tail -22 "$RUNNER_TEMP/guest.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: screens-${{ matrix.api }}
+          path: checks
+          retention-days: 2
