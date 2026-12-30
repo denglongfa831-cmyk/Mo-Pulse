@@ -3,9 +3,8 @@ package com.moqiu.monex.pulse.ui
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
-import android.net.Uri
 import android.media.MediaPlayer
-import com.moqiu.monex.pulse.recording.*
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -30,6 +29,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import com.moqiu.monex.pulse.monitor.elapsedLabel
 import com.moqiu.monex.pulse.preferences.PulsePreferences
+import com.moqiu.monex.pulse.recording.*
 import io.github.neoruaa.glasmio.ui.GlasmioSlider
 import kotlinx.coroutines.*
 
@@ -107,6 +107,8 @@ class ReplayPlayer : ComponentActivity() {
             val selected = range ?: return
             if (saving != null) return
             pause()
+            media = null
+            video.stopPlayback()
             progress = 0
             saving = scope.launch {
                 try {
@@ -209,14 +211,24 @@ class ReplayPlayer : ComponentActivity() {
             }
         }
 
-        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            AndroidView(factory = { video }, modifier = Modifier.wrapContentSize())
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            val clip = range
+            val split = clip != null && landscape && maxWidth >= 640.dp
+            val canvas = when {
+                split -> Modifier.align(Alignment.CenterStart).fillMaxWidth(.5f).fillMaxHeight().safeDrawingPadding()
+                clip != null -> Modifier.align(Alignment.TopCenter).fillMaxWidth().fillMaxHeight(.68f)
+                    .safeDrawingPadding().padding(top = 56.dp)
+                else -> Modifier.fillMaxSize()
+            }
+            Box(canvas, contentAlignment = Alignment.Center) {
+                AndroidView(factory = { video }, modifier = Modifier.wrapContentSize())
+            }
             Box(Modifier.matchParentSize().clickable(enabled = saving == null) {
                 if (fullscreen && range == null) controls = !controls else toggle()
             })
-            val clip = range
             if (controls) Column(
-                Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.align(Alignment.CenterEnd).fillMaxWidth(if (split) .5f else 1f).fillMaxHeight()
+                    .safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Row(Modifier.widthIn(max = 820.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),

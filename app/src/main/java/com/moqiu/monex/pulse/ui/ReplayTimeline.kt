@@ -3,6 +3,7 @@ package com.moqiu.monex.pulse.ui
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -31,7 +32,7 @@ private val thumbnailWorker = Dispatchers.IO.limitedParallelism(1)
 @Composable
 private fun Filmstrip(uri: Uri, duration: Int, count: Int) {
     val app = LocalContext.current.applicationContext
-    val images = remember(uri, count) { mutableStateListOf<Bitmap>() }
+    val images = remember(uri, count) { mutableStateMapOf<Int, Bitmap>() }
     LaunchedEffect(uri, count) {
         withContext(thumbnailWorker) {
             try {
@@ -42,7 +43,7 @@ private fun Filmstrip(uri: Uri, duration: Int, count: Int) {
                         val time = (2L * i + 1) * 500 * duration / count
                         val bitmap = decoder.getScaledFrameAtTime(time,
                             MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 160, 100) ?: return@repeat
-                        withContext(Dispatchers.Main) { images.add(bitmap) }
+                        withContext(Dispatchers.Main) { images[i] = bitmap }
                     }
                 }
             } catch (e: CancellationException) {
@@ -55,7 +56,7 @@ private fun Filmstrip(uri: Uri, duration: Int, count: Int) {
     Row(Modifier.fillMaxSize().clip(ControlShape).background(palette.stroke)) {
         repeat(count) { i ->
             val cell = Modifier.weight(1f).fillMaxHeight()
-            images.getOrNull(i)?.let { Image(it.asImageBitmap(), null, cell, contentScale = ContentScale.Crop) }
+            images[i]?.let { Image(it.asImageBitmap(), null, cell, contentScale = ContentScale.Crop) }
                 ?: Spacer(cell)
         }
     }
@@ -135,6 +136,10 @@ internal fun TrimControls(
     seek: (Int) -> Unit, update: (ClipRange) -> Unit,
 ) {
     var left by remember { mutableStateOf(true) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val current by rememberUpdatedState(selection)
+    var aligning by remember { mutableStateOf(false) }
     fun adjust(start: Boolean, ms: Int) {
         left = start
         val next = selection.move(start, ms)
@@ -147,6 +152,23 @@ internal fun TrimControls(
         LabelRow {
             Txt("已选 ${clipTime(selection.length)}", Type.Label)
             Caption(clipTime(position))
+            val enabled = selection.start > 0 && !aligning
+            Txt("起点对齐关键帧", Type.Detail, Modifier.clickable(enabled = enabled) {
+                aligning = true
+                scope.launch {
+                    try {
+                        val sync = context.previousSync(uri, selection.start)
+                        if (current == selection) adjust(true, sync)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "未找到可用关键帧", Toast.LENGTH_SHORT).show()
+                    } finally {
+                        aligning = false
+                    }
+                }
+            }.padding(vertical = 6.dp), color = if (enabled) palette.link else palette.muted)
+
         }
         SelectionTrack(uri, selection, position, left, ::adjust, seek)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
