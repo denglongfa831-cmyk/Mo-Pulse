@@ -161,8 +161,9 @@ private fun encodeSelection(
     video: MediaExtractor, format: MediaFormat, bitrate: Int, range: ClipRange, output: ClipWriter, job: Job,
 ) {
     val mime = checkNotNull(format.getString(MediaFormat.KEY_MIME))
-    val target = MediaFormat.createVideoFormat(mime, format.getInteger(MediaFormat.KEY_WIDTH),
-        format.getInteger(MediaFormat.KEY_HEIGHT)).apply {
+    val width = format.getInteger(MediaFormat.KEY_WIDTH)
+    val height = format.getInteger(MediaFormat.KEY_HEIGHT)
+    fun target(type: String) = MediaFormat.createVideoFormat(type, width, height).apply {
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
         setInteger(MediaFormat.KEY_FRAME_RATE, format.int(MediaFormat.KEY_FRAME_RATE, 60).coerceIn(1, 240))
@@ -174,15 +175,34 @@ private fun encodeSelection(
     // Preserve orientation in the MP4 matrix only. The decoder must not rotate pixels as well.
     format.setInteger(MediaFormat.KEY_ROTATION, 0)
     format.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
-    MediaCodec.createEncoderByType(mime).managed { encoder ->
-        encoder.configure(target, null, null, CONFIGURE_FLAG_ENCODE)
+    fun openEncoder(type: String): MediaCodec {
+        val config = target(type)
+        val encoder = MediaCodec.createEncoderByType(type)
+        try {
+            encoder.configure(config, null, null, CONFIGURE_FLAG_ENCODE)
+            return encoder
+        } catch (e: Exception) {
+            encoder.release()
+            throw e
+        }
+    }
+    val codec = try {
+        openEncoder(mime)
+    } catch (e: Exception) {
+        if (mime != MediaFormat.MIMETYPE_VIDEO_HEVC) throw e
+        openEncoder(MediaFormat.MIMETYPE_VIDEO_AVC)
+    }
+    codec.managed { encoder ->
         val surface = encoder.createInputSurface()
         try {
             encoder.start()
-            MediaCodec.createDecoderByType(mime).managed { decoder ->
-                decoder.configure(format, surface, null, 0)
-                decoder.start()
-                transcode(video, range, decoder, encoder, output, job)
+            TrimSurface().use { bridge ->
+                val destination = bridge.connect(surface, width, height)
+                MediaCodec.createDecoderByType(mime).managed { decoder ->
+                    decoder.configure(format, destination, null, 0)
+                    decoder.start()
+                    transcode(video, range, decoder, encoder, bridge, output, job)
+                }
             }
         } finally {
             surface.release()
@@ -192,7 +212,7 @@ private fun encodeSelection(
 
 private fun transcode(
     video: MediaExtractor, range: ClipRange, decoder: MediaCodec, encoder: MediaCodec,
-    output: ClipWriter, job: Job,
+    bridge: TrimSurface, output: ClipWriter, job: Job,
 ) {
     val decoded = BufferInfo()
     val encoded = BufferInfo()
@@ -251,7 +271,8 @@ private fun transcode(
             val pts = decoded.presentationTimeUs
             if (decoded.size > 0 && pts in range.startUs until range.endUs) {
                 if (firstUs == -1L) firstUs = pts
-                decoder.releaseOutputBuffer(frame, pts * 1000L)
+                decoder.releaseOutputBuffer(frame, true)
+                bridge.draw(pts, job)
                 pendingFrames++
             } else decoder.releaseOutputBuffer(frame, false)
             if (decoded.flags and BUFFER_FLAG_END_OF_STREAM != 0) {

@@ -42,7 +42,7 @@ class ReplayPlayer : ComponentActivity() {
         setContent {
             PulseTheme(dark = true, optical = prefs.glass && canUseOptics(window.decorView.isHardwareAccelerated),
                 windowContent = true, glassDiffusion = prefs.glassDiffusion) {
-                PageBackdrop(active = true, settled = true) { Player(uri) }
+                PageBackdrop(separateWindow = true) { Player(uri) }
             }
         }
     }
