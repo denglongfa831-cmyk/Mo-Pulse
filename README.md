@@ -1,14 +1,14 @@
 # MoPulse
 
-## MoPulse 2.2.4
+## MoPulse 2.2.5
 
-硬件监测改为可展开的 CPU、GPU 与内存概览。高能回放支持缩略图选段、预览、另存和分享。[查看更新日志](RELEASE-NOTES.md)
+修复高能回放长时间待命后，保存的视频可能丢失游戏内声音的问题。[查看更新日志](RELEASE-NOTES.md)
 
-**[下载 MoPulse 2.2.4（ARM64，7.99 MiB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/releases/download/v2.2.4/MoPulse-2.2.4.apk)** · [仓库备用下载](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.2.4.apk) · [验证报告](docs/RELEASE-2.2.4.md)
+**[下载 MoPulse 2.2.5（ARM64，7.99 MiB）](https://github.com/denglongfa831-cmyk/Mo-Pulse/releases/download/v2.2.5/MoPulse-2.2.5.apk)** · [仓库备用下载](https://github.com/denglongfa831-cmyk/Mo-Pulse/raw/main/releases/MoPulse-2.2.5.apk) · [验证报告](docs/RELEASE-2.2.5.md)
 
-版本代码 228 · APK SHA-256 `dab24993163eb762f5a31f92d3b93923616c24538f9133c791e0dcd1a68529b1`
+版本代码 229 · APK SHA-256 `20f55eb3b3ee6270bf96f85db8a0d674c27392cac96bcd681b6dcd72a9ac7d45`
 
-沿用 2.2.3 的包名和正式签名。请直接覆盖安装，保留设置、历史记录和视频。
+沿用 2.2.4 的包名和正式签名。请直接覆盖安装，保留设置、历史记录和视频。
 
 > **升级提示**：2.1.8 更换了签名，无法覆盖安装 2.1.7 或更早版本。请先导出需要留存的记录，再卸载旧版并安装新版。卸载会清除本地记录和设置，导出文件无法导回。
 
