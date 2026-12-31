@@ -1,0 +1,98 @@
+name: Verify MoPulse 2.2.5 replay audio
+on:
+  push:
+    branches: [verify-mopulse-229]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ['34', '37.0']
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Generate test patterns and compile isolated fixtures
+        run: |
+          set -eu
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          timeout 80 sudo apt-get update -qq || true
+          sudo apt-get install -y ffmpeg
+          sdkmanager 'platforms;android-37.1' 'build-tools;37.0.0' > "$RUNNER_TEMP/sdk-compile.log"
+          mkdir -p app/src/debug/assets
+          ffmpeg -v error -f lavfi -i testsrc2=size=640x360:rate=60 -f lavfi -i sine=frequency=800 -t 4 -c:v libx264 -bf 0 -g 60 -sc_threshold 0 -c:a aac app/src/debug/assets/normal.mp4
+          ./gradlew -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" -PemulatorAbi=x86_64 :app:assembleDebug
+      - name: Start Android API ${{ matrix.api }}
+        run: |
+          set -eu
+          sudo chmod 666 /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sdkmanager "emulator" "system-images;android-${{ matrix.api }};google_apis;x86_64" > "$RUNNER_TEMP/sdk.log"
+          echo no | avdmanager create avd --force --name pulse --package "system-images;android-${{ matrix.api }};google_apis;x86_64" --device pixel_5
+          avdmanager list avd
+          emulator -list-avds
+          emulator -avd pulse -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader -cores 3 -memory 4096 > "$RUNNER_TEMP/avd.log" 2>&1 &
+          avdpid=$!
+          for i in $(seq 1 60); do
+            if ! kill -0 $avdpid; then tail -50 "$RUNNER_TEMP/avd.log"; exit 1; fi
+            if timeout 5 adb shell getprop sys.boot_completed 2>/dev/null |grep -q 1; then break; fi
+            sleep 3
+          done
+          tail -20 "$RUNNER_TEMP/avd.log"
+          adb shell getprop ro.product.cpu.abilist
+          sleep 25
+          adb root || true
+          adb wait-for-device
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell svc power stayon true
+          adb shell setprop debug.hwui.renderer skiavk || true
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell wm size 540x1200
+          if [ "${{ matrix.api }}" = 34 ]; then
+            adb shell wm density 216
+          else
+            adb shell wm density 232
+          fi
+          mkdir -p checks
+          adb install -r app/build/outputs/apk/debug/app-debug.apk
+          adb logcat -c
+          adb logcat -v brief > "$RUNNER_TEMP/guest.log" &
+          package=com.moqiu.monex.pulse
+          adb shell am start -W -n "$package/.recording.Fixture"
+          for i in $(seq 1 45); do
+            if grep -qE "audio exports ready|FATAL EXCEPTION" "$RUNNER_TEMP/guest.log"; then break; fi
+            sleep 2
+          done
+          grep -E "MoCheck|Audio not ready|AndroidRuntime|MoPulse|Exception" "$RUNNER_TEMP/guest.log" | tail -60
+          for f in save0 save1 save2 trim1000 trim1230; do
+            adb exec-out run-as "$package" cat "files/$f.mp4" > "$f.mp4"
+            ffprobe -v error -show_entries stream=codec_name,start_time,duration -of csv "$f.mp4"
+            ffmpeg -v error -i "$f.mp4" -map 0:a -ac 1 -ar 48000 -f s16le - | python3 -c 'import array,sys,math;a=array.array("h",sys.stdin.buffer.read());r=math.sqrt(sum(x*x for x in a)/len(a));hz=48000*sum(x<=0<y for x,y in zip(a,a[1:]))/len(a);print(len(a),r,hz);assert len(a)>96000 and r>3000 and 770<hz<830'
+          done
+      - name: Check upgrade with signed main APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          adb uninstall com.moqiu.monex.pulse
+          adb install releases/MoPulse-2.2.4.apk
+          for i in $(seq 1 40); do
+            if gh run download 52948146188 -n MoPulse-ARM64 -D signed; then break; fi
+            sleep 15
+          done
+          adb install -r signed/MoPulse-2.2.5.apk
+          adb shell dumpsys package com.moqiu.monex.pulse |grep versionCode=229
