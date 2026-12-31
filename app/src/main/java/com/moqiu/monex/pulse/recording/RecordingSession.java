@@ -138,7 +138,7 @@ public class RecordingSession {
     private volatile long firstVideoMonoUs = -1L;
     private long videoClockOffsetUs = 0L;
     private boolean videoClockOffsetResolved = false;
-    private long muxerWaitStartMs = 0L;
+    private final AudioStartup audioStartup = new AudioStartup();
     private final ArrayDeque<EncodedSample> pendingVideoSamples = new ArrayDeque<>();
     private final ArrayDeque<EncodedSample> pendingAudioSamples = new ArrayDeque<>();
     private final ArrayDeque<EncodedSample> muxerWriteQueue = new ArrayDeque<>();
@@ -193,6 +193,7 @@ public class RecordingSession {
 
     public void pause() {
         if (isRecording.get() && isPaused.compareAndSet(false, true)) {
+            synchronized (muxerLock) { audioStartup.pauseReplay(); }
             if (virtualDisplay != null) virtualDisplay.setSurface(null);
             if (videoEncoder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
                 try {
@@ -1025,7 +1026,7 @@ public class RecordingSession {
         videoFrameCount = 0;
         writtenVideoFrames = 0L;
         synchronized (muxerLock) {
-            muxerWaitStartMs = SystemClock.elapsedRealtime();
+            audioStartup.reset(replay != null, SystemClock.elapsedRealtime());
         }
 
         final int expectedGen = sessionGeneration;
@@ -1079,6 +1080,9 @@ public class RecordingSession {
                             throw new IOException("AudioRecord failed to initialize");
                         }
 
+                        // Standby has no capture consumer. Start once the first route is active.
+                        awaitCapture();
+                        if (!isRecording.get() || expectedGen != sessionGeneration) return;
                         primaryRecord.startRecording();
 
                         if (primaryRecord.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
@@ -1154,7 +1158,6 @@ public class RecordingSession {
             firstVideoMonoUs = -1L;
             videoClockOffsetUs = 0L;
             videoClockOffsetResolved = false;
-            muxerWaitStartMs = 0L;
             clearPendingSamplesLocked();
         }
         isStopping.set(false);
@@ -1251,25 +1254,20 @@ public class RecordingSession {
                 || (audioTrackIndex != -1 && (!pendingAudioSamples.isEmpty() || audioDrainCompleted))
                 || (audioTrackIndex == -1 && audioDrainCompleted);
 
-        boolean timedOutWaitingForAudio = false;
-        if (expectAudio && !audioReady && muxerWaitStartMs > 0L) {
-            long waitedMs = SystemClock.elapsedRealtime() - muxerWaitStartMs;
-            if (waitedMs >= MUXER_AUDIO_WAIT_TIMEOUT_MS || pendingVideoBytes >= MAX_PENDING_VIDEO_BYTES) {
-                timedOutWaitingForAudio = true;
-            }
-        }
+        long waitedMs = audioStartup.waitedMs(videoHasSample && !isPaused.get(), SystemClock.elapsedRealtime());
+        boolean timedOutWaitingForAudio = expectAudio && !audioReady
+                && (waitedMs >= MUXER_AUDIO_WAIT_TIMEOUT_MS || pendingVideoBytes >= MAX_PENDING_VIDEO_BYTES);
 
         if (!videoHasSample || (!audioReady && !timedOutWaitingForAudio)) {
             return false;
         }
 
         if (timedOutWaitingForAudio || (expectAudio && audioDrainCompleted && audioTrackIndex == -1)) {
-            long waitedMs = SystemClock.elapsedRealtime() - muxerWaitStartMs;
             Log.w(TAG, "Audio not ready after " + waitedMs + "ms (audioTrack=" + audioTrackIndex
                     + ", pendingAudio=" + pendingAudioSamples.size()
                     + ", audioDrainCompleted=" + audioDrainCompleted
                     + "). Starting muxer without waiting further.");
-            if (audioTrackIndex == -1) {
+            if (audioTrackIndex == -1 && (audioDrainCompleted || !audioStartup.acceptsLateAudio())) {
                 audioTrackAbandoned = true;
                 pendingAudioFormat = null;
                 drainBuffers(pendingAudioSamples);
@@ -1381,6 +1379,12 @@ public class RecordingSession {
                 buffers.recycle(sample.data);
                 return;
             }
+            // The writer may already be caching video when the first real AAC packet arrives.
+            if (!sample.isVideo && !audioTrackAbandoned && audioTrackIndex == -1 && pendingAudioFormat != null) {
+                audioFormat = pendingAudioFormat;
+                audioTrackIndex = 1;
+                pendingAudioFormat = null;
+            }
             if (muxerStarted) {
                 int trackIndex = sample.isVideo ? videoTrackIndex : audioTrackIndex;
                 if (trackIndex == -1) {
@@ -1409,18 +1413,6 @@ public class RecordingSession {
                 enqueuePendingVideoLocked(sample);
                 needSync = maybeStartMuxerLocked();
             } else if (!audioTrackAbandoned) {
-                if (audioTrackIndex == -1 && pendingAudioFormat != null) {
-                    try {
-                        audioFormat = pendingAudioFormat;
-                        audioTrackIndex = 1;
-                        pendingAudioFormat = null;
-                    } catch (Exception e) {
-                        Log.e(TAG, "Failed to add audio track", e);
-                        pendingAudioFormat = null;
-                        audioTrackAbandoned = true;
-                        needSync = maybeStartMuxerLocked();
-                    }
-                }
                 if (!audioTrackAbandoned && audioTrackIndex != -1) {
                     enqueuePendingAudioLocked(sample);
                     needSync = maybeStartMuxerLocked();
@@ -1489,7 +1481,8 @@ public class RecordingSession {
             if (generation != writerGeneration || !muxerStarted || writerAbortRequested) return;
             long raw = sample.info.presentationTimeUs;
             boolean key = sample.isVideo && (sample.info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
-            if (muxer != null) {
+            // An already-started movie cannot acquire a new track, but replay still can.
+            if (muxer != null && (sample.isVideo || !movieStarted || movieAudio >= 0)) {
                 long pts = movieClock.timestamp(raw, sample.isVideo, key);
                 if (pts >= 0) try {
                     if (!movieStarted) {
@@ -1909,6 +1902,10 @@ public class RecordingSession {
                     awaitCapture();
                     if (!isRecording.get()) break;
                     primaryRecord.startRecording();
+                    if (primaryRecord.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                        throw new IOException("AudioRecord failed to resume");
+                    }
+                    consecutiveReadErrors = 0;
                     totalPrimaryFramesRead = 0;
                     wasPaused = true;
                 }
@@ -1965,7 +1962,7 @@ public class RecordingSession {
                     if (!firstAudioChunkHandled) {
                         firstAudioChunkHandled = true;
                         long vFirst = firstVideoMonoUs;
-                        if (!audioTrackAbandoned && vFirst != -1L && chunkMonoStartUs > vFirst + chunkDurationUs) {
+                        if (replay == null && !audioTrackAbandoned && vFirst != -1L && chunkMonoStartUs > vFirst + chunkDurationUs) {
                             long gapUs = Math.min(chunkMonoStartUs - vFirst, MAX_LEADING_SILENCE_US);
                             long silenceEndUs = queueSilenceDuration(
                                     encoder, chunkMonoStartUs - gapUs, gapUs, sampleRate, bufferSize, "leading startup alignment", expectedGen);
@@ -1973,7 +1970,7 @@ public class RecordingSession {
                                 chunkMonoStartUs = silenceEndUs;
                             }
                         }
-                    } else if (expectedNextAudioPtsUs >= 0L
+                    } else if (replay == null && expectedNextAudioPtsUs >= 0L
                             && chunkMonoStartUs - expectedNextAudioPtsUs > AUDIO_JITTER_WINDOW_US
                             && !audioTrackAbandoned) {
                         long gapUs = Math.min(chunkMonoStartUs - expectedNextAudioPtsUs, MAX_MID_GAP_SILENCE_US);
@@ -2061,7 +2058,8 @@ public class RecordingSession {
             int outputIndex = encoder.dequeueOutputBuffer(bufferInfo, timeoutUs);
             if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 synchronized (muxerLock) {
-                    if (expectedGen == sessionGeneration && (muxer != null || replay != null) && !muxerStarted && !audioTrackAbandoned && audioTrackIndex == -1) {
+                    if (expectedGen == sessionGeneration && (muxer != null || replay != null) && (!muxerStarted || audioStartup.acceptsLateAudio())
+                            && !audioTrackAbandoned && audioTrackIndex == -1) {
                         pendingAudioFormat = encoder.getOutputFormat();
                         Log.d(TAG, "Audio format changed (deferred track add until first frame): " + pendingAudioFormat);
                     }

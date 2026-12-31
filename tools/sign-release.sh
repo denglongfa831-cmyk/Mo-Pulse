@@ -15,8 +15,8 @@ grep -q "^package: name='com.moqiu.monex.pulse' " <<<"$info"
 grep -qx "native-code: 'arm64-v8a'" <<<"$info"
 version=$(sed -n "s/^package: .*versionName='\\([0-9A-Za-z.]*\\)'.*/\\1/p" <<<"$info")
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(Beta[1-9][0-9]*([.][0-9]+)?)?$ ]]
-[[ $version == 2.2.4 ]]
-grep -q "versionCode='228'" <<<"$info"
+[[ $version == 2.2.5 ]]
+grep -q "versionCode='229'" <<<"$info"
 mkdir -p app/build/signed
 tmp=$(mktemp -d app/build/signed/tmp.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
